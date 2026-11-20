@@ -4,17 +4,27 @@ from __future__ import annotations
 import os
 import uuid
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 
 from .. import livekit_svc
 from ..config import settings
-from ..deps import CurrentUser, DbSession, audit, get_class_for_read, get_managed_class
-from ..models import ClassStatus, Recording, RecordingStatus, utcnow
+from ..deps import CurrentUser, DbSession, _user_from_token, audit, get_class_for_read, get_managed_class
+from ..models import (
+    Class,
+    ClassParticipant,
+    ClassStatus,
+    ParticipantStatus,
+    Recording,
+    RecordingStatus,
+    UserRole,
+    utcnow,
+)
 from ..schemas import RecordingOut
-from ..tokens import ParticipantContext
+from ..tokens import resolve_participant
 from ..ws import hub
 
 router = APIRouter(tags=["recordings"])
@@ -98,11 +108,55 @@ async def stop_recording(class_id: uuid.UUID, user: CurrentUser, db: DbSession):
 
 
 @router.get("/recordings/{recording_id}/file")
-def download_recording(recording_id: uuid.UUID, ctx: ParticipantContext, db: DbSession):
-    _, klass = ctx
+def download_recording(
+    recording_id: uuid.UUID,
+    request: Request,
+    db: DbSession,
+    x_participant_token: Annotated[str | None, Header(alias="X-Participant-Token")] = None,
+    pt: Annotated[str | None, Query()] = None,
+):
+    """Download a recording.
+
+    A plain browser download link only carries the session cookie, so this accepts either a
+    signed-in user (host, admin or an admitted participant of that class) or an in-room
+    participant token.
+    """
     rec = db.get(Recording, recording_id)
-    if not rec or rec.class_id != klass.id:
+    if not rec:
         raise HTTPException(status_code=404, detail="Recording not found")
+
+    allowed = False
+    token = x_participant_token or pt
+    if token:
+        try:
+            participant, klass = resolve_participant(db, token)
+            allowed = klass.id == rec.class_id
+        except HTTPException:
+            allowed = False
+    if not allowed:
+        bearer = request.headers.get("authorization") or ""
+        raw = bearer.split(" ", 1)[1] if bearer.lower().startswith("bearer ") else request.cookies.get("gr_at")
+        if raw:
+            try:
+                user = _user_from_token(db, raw)
+            except HTTPException:
+                user = None
+            if user:
+                klass = db.get(Class, rec.class_id)
+                if klass and (user.role == UserRole.admin or klass.host_id == user.id):
+                    allowed = True
+                elif klass:
+                    member = db.scalar(
+                        select(ClassParticipant).where(
+                            ClassParticipant.class_id == klass.id,
+                            ClassParticipant.user_id == user.id,
+                            ClassParticipant.status == ParticipantStatus.admitted,
+                        )
+                    )
+                    allowed = member is not None
+    if not allowed:
+        raise HTTPException(status_code=403, detail="You do not have access to this recording")
+
     if not rec.file_name:
         raise HTTPException(status_code=409, detail="Recording is still being processed")
     path = Path(settings.recordings_dir) / rec.file_name

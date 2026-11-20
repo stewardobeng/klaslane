@@ -101,7 +101,13 @@ function VideoSurface({ track, muted }: { track?: VideoTrack; muted?: boolean })
     };
   }, [track]);
   return (
-    <video ref={ref} autoPlay playsInline muted={muted} className="h-full w-full object-cover" />
+    <video
+      ref={ref}
+      autoPlay
+      playsInline
+      muted={muted}
+      className="h-full w-full bg-black object-contain"
+    />
   );
 }
 
@@ -462,17 +468,19 @@ function RoomPage() {
         {/* stage */}
         <div className="relative flex min-w-0 flex-1 flex-col p-3">
           {screenTile ? (
-            <div className="min-h-0 flex-1 overflow-hidden rounded-xl bg-black">
-              <VideoSurface track={screenTile.screen} />
+            <div className="flex min-h-0 flex-1 items-center justify-center">
+              <div className="aspect-video max-h-full w-auto max-w-full overflow-hidden rounded-xl bg-black ring-1 ring-white/10">
+                <VideoSurface track={screenTile.screen} />
+              </div>
             </div>
           ) : (
             <div
-              className={`grid min-h-0 flex-1 gap-3 ${tiles.length <= 1 ? "grid-cols-1" : tiles.length <= 4 ? "grid-cols-2" : "grid-cols-3"}`}
+              className={`grid min-h-0 flex-1 content-center justify-center gap-3 ${tiles.length <= 1 ? "grid-cols-1" : tiles.length <= 4 ? "grid-cols-2" : "grid-cols-3"}`}
             >
               {tiles.map((t) => (
                 <div
                   key={t.identity}
-                  className={`relative overflow-hidden rounded-xl bg-black/60 ring-2 transition-all ${t.speaking ? "ring-primary" : "ring-transparent"}`}
+                  className={`relative aspect-video w-full overflow-hidden rounded-xl bg-black ring-2 transition-all ${t.speaking ? "ring-primary" : "ring-transparent"}`}
                 >
                   {t.video && t.camEnabled ? (
                     <VideoSurface track={t.video} muted={t.isLocal} />

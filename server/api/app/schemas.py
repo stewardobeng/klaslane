@@ -120,6 +120,11 @@ class GuestJoinIn(BaseModel):
     display_name: str = Field(min_length=1, max_length=120)
 
 
+class InviteJoinIn(BaseModel):
+    invite_token: str = Field(min_length=10, max_length=128)
+    display_name: str = Field(min_length=1, max_length=120)
+
+
 class JoinOut(BaseModel):
     participant: ParticipantOut
     class_id: uuid.UUID

@@ -13,6 +13,7 @@ from ..config import settings
 from ..deps import (
     CurrentUser,
     DbSession,
+    OptionalUser,
     audit,
     can_manage,
     get_class_for_read,
@@ -32,6 +33,7 @@ from ..models import (
 )
 from ..schemas import (
     ClassCreateIn,
+    InviteJoinIn,
     ClassOut,
     ClassUpdateIn,
     GuestJoinIn,
@@ -124,7 +126,8 @@ def create_class(payload: ClassCreateIn, user: CurrentUser, db: DbSession) -> Cl
 
 
 @router.get("/{class_id}", response_model=ClassOut)
-def get_class(class_id: uuid.UUID, user: CurrentUser, db: DbSession, invite: str | None = None) -> ClassOut:
+def get_class(class_id: uuid.UUID, user: OptionalUser, db: DbSession, invite: str | None = None) -> ClassOut:
+    """Class metadata. Anonymous callers must supply the `invite` token from their link."""
     klass = get_class_for_read(db, class_id, user, invite)
     return _to_out(db, klass, user)
 
@@ -237,6 +240,58 @@ def _join_payload(participant: ClassParticipant, klass: Class, is_host: bool) ->
     ).model_copy(update={"participant": ParticipantOut.model_validate(participant)})
 
 
+@router.post("/join-guest", response_model=JoinOut)
+def guest_join(payload: GuestJoinIn, db: DbSession, request: Request) -> JoinOut:
+    """Join by class code without an account.
+
+    Registered on a static path: `/classes/guest/join` collides with `/{class_id}/join`,
+    which then tries to parse "guest" as a UUID and answers 422.
+    """
+    join_limiter.check(f"guest:{client_ip(request)}")
+    klass = db.scalar(select(Class).where(Class.join_code == payload.code.strip()))
+    if not klass:
+        raise HTTPException(status_code=404, detail="No class matches that join code")
+    if klass.status == ClassStatus.ended:
+        raise HTTPException(status_code=409, detail="This class has ended")
+    if klass.room_locked:
+        raise HTTPException(status_code=403, detail="The host has locked this room")
+    participant = _upsert_participant(db, klass, None, payload.display_name.strip(), ParticipantRole.guest)
+    audit(db, "class.guest_join", class_id=klass.id, status=participant.status.value)
+    out = _join_payload(participant, klass, False)
+    out.participant_token = create_participant_token(participant, klass.id)  # type: ignore[attr-defined]
+    return out
+
+
+@router.post("/join-invite", response_model=JoinOut)
+def join_by_invite(payload: InviteJoinIn, db: DbSession, request: Request) -> JoinOut:
+    """Accept an invitation link as a guest, without an account.
+
+    The invite link is what hosts hand out, so it must work for people who have never
+    signed up. Signed-in visitors use POST /{class_id}/join with the same token instead.
+    """
+    join_limiter.check(f"invite:{client_ip(request)}")
+    invite = db.scalar(select(Invitation).where(Invitation.token == payload.invite_token.strip()))
+    if not invite:
+        raise HTTPException(status_code=404, detail="This invitation link is not valid")
+    klass = db.get(Class, invite.class_id)
+    if not klass:
+        raise HTTPException(status_code=404, detail="Class not found")
+    if klass.status == ClassStatus.ended:
+        raise HTTPException(status_code=409, detail="This class has already ended")
+    if klass.room_locked:
+        raise HTTPException(status_code=403, detail="The host has locked this room")
+    if invite.expires_at and invite.expires_at < utcnow():
+        raise HTTPException(status_code=410, detail="This invitation link has expired")
+
+    participant = _upsert_participant(db, klass, None, payload.display_name.strip(), ParticipantRole.guest)
+    invite.accepted_at = utcnow()
+    audit(db, "class.invite_join", class_id=klass.id, status=participant.status.value)
+    db.commit()
+    out = _join_payload(participant, klass, False)
+    out.participant_token = create_participant_token(participant, klass.id)  # type: ignore[attr-defined]
+    return out
+
+
 @router.post("/{class_id}/join", response_model=JoinOut)
 async def join_class(class_id: uuid.UUID, payload: JoinIn, user: CurrentUser, db: DbSession, request: Request) -> JoinOut:
     join_limiter.check(f"join:{client_ip(request)}")
@@ -267,23 +322,6 @@ async def join_class(class_id: uuid.UUID, payload: JoinIn, user: CurrentUser, db
         await livekit_svc.ensure_room(livekit_svc.room_name(str(klass.id)))
     audit(db, "class.join", actor_id=user.id, class_id=klass.id, status=participant.status.value)
     out = _join_payload(participant, klass, is_host)
-    out.participant_token = create_participant_token(participant, klass.id)  # type: ignore[attr-defined]
-    return out
-
-
-@router.post("/guest/join", response_model=JoinOut)
-def guest_join(payload: GuestJoinIn, db: DbSession, request: Request) -> JoinOut:
-    join_limiter.check(f"guest:{client_ip(request)}")
-    klass = db.scalar(select(Class).where(Class.join_code == payload.code.strip()))
-    if not klass:
-        raise HTTPException(status_code=404, detail="No class matches that join code")
-    if klass.status == ClassStatus.ended:
-        raise HTTPException(status_code=409, detail="This class has ended")
-    if klass.room_locked:
-        raise HTTPException(status_code=403, detail="The host has locked this room")
-    participant = _upsert_participant(db, klass, None, payload.display_name.strip(), ParticipantRole.guest)
-    audit(db, "class.guest_join", class_id=klass.id, status=participant.status.value)
-    out = _join_payload(participant, klass, False)
     out.participant_token = create_participant_token(participant, klass.id)  # type: ignore[attr-defined]
     return out
 

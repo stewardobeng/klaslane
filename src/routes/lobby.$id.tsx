@@ -103,7 +103,7 @@ function Lobby() {
             autoPlay
             playsInline
             muted
-            className="aspect-video w-full object-cover"
+            className="aspect-video w-full bg-black object-contain"
           />
           {!camOn && (
             <div className="absolute inset-0 grid place-items-center bg-secondary/70 text-sm text-muted-foreground">

@@ -152,7 +152,8 @@ export const api = {
   // classes
   classes: (scope: "mine" | "upcoming" | "past" | "joined" | "all" = "mine") =>
     request<Klass[]>(`/classes?scope=${scope}`),
-  klass: (id: string) => request<Klass>(`/classes/${id}`),
+  klass: (id: string, invite?: string) =>
+    request<Klass>(`/classes/${id}${invite ? `?invite=${encodeURIComponent(invite)}` : ""}`),
   createClass: (body: Partial<Klass> & { title: string; start_at: string }) =>
     request<Klass>("/classes", { method: "POST", body: JSON.stringify(body) }),
   updateClass: (id: string, body: Record<string, unknown>) =>
@@ -171,9 +172,14 @@ export const api = {
       body: JSON.stringify({ display_name, invite_token }),
     }),
   guestJoin: (code: string, display_name: string) =>
-    request<JoinResult>("/classes/guest/join", {
+    request<JoinResult>("/classes/join-guest", {
       method: "POST",
       body: JSON.stringify({ code, display_name }),
+    }),
+  guestInviteJoin: (invite_token: string, display_name: string) =>
+    request<JoinResult>("/classes/join-invite", {
+      method: "POST",
+      body: JSON.stringify({ invite_token, display_name }),
     }),
   myState: (id: string, ptoken: string) =>
     request<JoinResult>(`/classes/${id}/me`, { headers: { "X-Participant-Token": ptoken } }),

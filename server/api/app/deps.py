@@ -51,6 +51,33 @@ def get_current_user(
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
+def get_optional_user(
+    request: Request,
+    db: DbSession,
+    authorization: Annotated[str | None, Header()] = None,
+    access_token: Annotated[str | None, Cookie(alias="gr_at")] = None,
+) -> User | None:
+    """Like get_current_user but returns None instead of raising.
+
+    Invitation links are opened by people with no account, so class metadata has to be
+    readable without a session. Callers must still pass the invite token to prove access.
+    """
+    token = None
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+    elif access_token:
+        token = access_token
+    if not token:
+        return None
+    try:
+        return _user_from_token(db, token)
+    except HTTPException:
+        return None
+
+
+OptionalUser = Annotated[User | None, Depends(get_optional_user)]
+
+
 def require_admin(user: CurrentUser) -> User:
     if user.role != UserRole.admin:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin only")
