@@ -1,14 +1,18 @@
-# Welcome to your Lovable project
+# Gradroom
+
+Design, build, test, and document a complete, production-ready virtual classroom and video-conferencing web application — functionally comparable to Google Meet, Zoom, and Microsoft Teams — where instructors host live online classes and students join from any modern browser, using semantic HTML, modern CSS (custom properties, Grid/Flexbox, container queries), and vanilla ES-module JavaScript with JSDoc types checked via TypeScript's checkJs on the frontend, a fully type-hinted Python 3.12 FastAPI backend, and PostgreSQL 16 for all persistent data, with the entire stack (Caddy for TLS and static serving, the FastAPI API, Postgres, self-hosted LiveKit, coturn, and Redis if used) orchestrated by Docker Compose for deployment on a single Ubuntu VPS; explicitly adopt self-hosted LiveKit as the WebRTC SFU for all camera, microphone, and screen-share media rather than a hand-rolled peer mesh, minting short-lived, room-scoped LiveKit access tokens server-side with per-role publish/subscribe/admin grants, and record this decision in a brief DECISIONS.md alongside every other reasonable choice you make where details are unspecified. Serve three roles — admin, instructor/host, and student — plus guest joiners via invite link and join code, and implement these journeys end to end: registration and login; an instructor dashboard listing upcoming and past classes with full create, read, update, delete, and reschedule operations; a pre-join lobby with live camera preview, microphone level meter, device pickers, and display-name entry; a host-controlled waiting room with admit/deny; the live classroom itself with participant video tiles, active-speaker detection, grid and speaker layouts, tile pinning, mute/camera toggles, device switching, connection-quality indicators, and automatic reconnection with a visible degraded-connection banner; host screen sharing; a real-time collaborative whiteboard synced over WebSockets with pen, highlighter, shapes, text, eraser, color and stroke controls, undo/redo, multiple pages, host-granted drawing permissions, and PNG export; document sharing with server-validated PDF/image uploads stored on a Docker volume and host-driven page navigation that all participants follow; persistent per-room chat with timestamps, emoji, unread badges, and delete-own-message support; floating emoji reactions and an ordered hand-raise queue the host can acknowledge and lower; host-launched interactive tasks (polls, short quizzes, and file-submission prompts) that participants complete in-room with live aggregated results and stored submissions the instructor can review afterward; host moderation controls including mute-all, remove participant, lock room, and end session for everyone; and a post-class history view with chat transcript, shared files, and task results — include session recording via LiveKit egress only if it is fully wired and tested, otherwise omit the control entirely rather than stub it. Enforce a clean, modern, dark-first design system with a distinctive subject-appropriate palette, a variable font, reusable components (buttons, modals, drawers, toasts, tooltips, avatars, video tiles, form fields), mobile-first responsive layouts where side panels become drawers and controls collapse into a bottom bar, WCAG 2.1 AA contrast, full keyboard navigation with visible focus states, ARIA live regions for chat and reactions, reduced-motion support, and polished skeleton-loading, empty, success, inline-validation, and error states everywhere. Implement secure authentication with Argon2id password hashing, short-lived JWT access tokens plus rotating refresh tokens in httpOnly SameSite cookies with CSRF protection, RBAC enforced server-side on every REST endpoint and WebSocket message, protected routes on both client and server, rate limiting on auth and join endpoints, Pydantic validation on all inputs, parameterized ORM queries, sanitized chat rendering, upload type/size allowlists, security headers, and all secrets confined to a documented .env that is never committed. Design a normalized Postgres schema covering users, roles, classes, participants, invitations, chat_messages, whiteboard pages with JSONB stroke data, documents, tasks with options and responses, and audit events, with proper foreign keys, unique constraints, indexes on room/time/user lookups, Alembic migrations, and a seed script producing realistic demo accounts (admin, instructor, several students), scheduled classes, chat history, and sample tasks. Structure the backend as routers → services → repositories with Pydantic schemas and a room-scoped WebSocket hub, and the frontend as a central observable store plus an isolated LiveKit client service and reusable UI components, with a consistent JSON error envelope, paginated and eagerly loaded queries, lazy-loaded assets, and zero console errors. Ship pytest coverage of auth, RBAC, CRUD, token grants, and WebSocket flows plus Playwright smoke tests proving login → create class → two-browser join → chat → hand raise → task submission, verify that two-party audio/video actually connects through the Compose stack before delivery, and provide a README with an architecture overview, an environment-variable table, seeded credentials, one-command docker compose up startup with healthchecks and persistent volumes, and a VPS deployment guide covering DNS, Caddy automatic HTTPS, exact firewall rules for LiveKit RTC and TURN ports, and pg_dump backups — the result must be a fully functional product with no placeholder buttons or dead controls, installable and runnable with no hidden manual steps.
 
 This project was built with [Lovable](https://lovable.dev).
 
+**Live app**: https://gradroom.lovable.app
+
 ## Build with Lovable
 
-Open your project in the [Lovable editor](https://lovable.dev) and keep building.
+Continue developing this project in the [Lovable editor](https://lovable.dev/projects/56f18c2b-c207-457e-a40c-d0380fad3370).
 
 - **Ship faster**: describe what you want to build and Lovable handles the code.
-- **Stay in sync**: connect the project to GitHub and every change made in Lovable is committed straight to your repository.
-- **Full ownership**: this code is yours. Push to your repository and your changes sync back into Lovable, ready for your next prompt.
+- **Stay in sync**: every change made in Lovable is committed straight to this repository.
+- **Full ownership**: this code is yours. Push to `main` on GitHub and your changes sync back into Lovable, ready for your next prompt.
 
 ## Development
 
@@ -20,10 +24,3 @@ cd <repository-name>
 npm i
 npm run dev
 ```
-
-## Built with
-
-- TanStack Start
-- TypeScript
-- React
-- Tailwind CSS
