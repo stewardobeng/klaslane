@@ -16,6 +16,8 @@ import { Route as JoinRouteImport } from './routes/join'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as RegisterRouteImport } from './routes/register'
 import { Route as ClassesIdRouteImport } from './routes/classes.$id'
+import { Route as JoinIndexRouteImport } from './routes/join.index'
+import { Route as JoinIdRouteImport } from './routes/join.$id'
 import { Route as LobbyIdRouteImport } from './routes/lobby.$id'
 import { Route as RoomIdRouteImport } from './routes/room.$id'
 
@@ -54,6 +56,16 @@ const ClassesIdRoute = ClassesIdRouteImport.update({
   path: '/classes/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
+const JoinIndexRoute = JoinIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => JoinRoute,
+} as any)
+const JoinIdRoute = JoinIdRouteImport.update({
+  id: '/$id',
+  path: '/$id',
+  getParentRoute: () => JoinRoute,
+} as any)
 const LobbyIdRoute = LobbyIdRouteImport.update({
   id: '/lobby/$id',
   path: '/lobby/$id',
@@ -69,35 +81,40 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/admin': typeof AdminRoute
   '/dashboard': typeof DashboardRoute
-  '/join': typeof JoinRoute
+  '/join': typeof JoinRouteWithChildren
   '/login': typeof LoginRoute
   '/register': typeof RegisterRoute
   '/classes/$id': typeof ClassesIdRoute
+  '/join/$id': typeof JoinIdRoute
   '/lobby/$id': typeof LobbyIdRoute
   '/room/$id': typeof RoomIdRoute
+  '/join/': typeof JoinIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/admin': typeof AdminRoute
   '/dashboard': typeof DashboardRoute
-  '/join': typeof JoinRoute
   '/login': typeof LoginRoute
   '/register': typeof RegisterRoute
   '/classes/$id': typeof ClassesIdRoute
+  '/join/$id': typeof JoinIdRoute
   '/lobby/$id': typeof LobbyIdRoute
   '/room/$id': typeof RoomIdRoute
+  '/join': typeof JoinIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/admin': typeof AdminRoute
   '/dashboard': typeof DashboardRoute
-  '/join': typeof JoinRoute
+  '/join': typeof JoinRouteWithChildren
   '/login': typeof LoginRoute
   '/register': typeof RegisterRoute
   '/classes/$id': typeof ClassesIdRoute
+  '/join/$id': typeof JoinIdRoute
   '/lobby/$id': typeof LobbyIdRoute
   '/room/$id': typeof RoomIdRoute
+  '/join/': typeof JoinIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -109,19 +126,22 @@ export interface FileRouteTypes {
     | '/login'
     | '/register'
     | '/classes/$id'
+    | '/join/$id'
     | '/lobby/$id'
     | '/room/$id'
+    | '/join/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/admin'
     | '/dashboard'
-    | '/join'
     | '/login'
     | '/register'
     | '/classes/$id'
+    | '/join/$id'
     | '/lobby/$id'
     | '/room/$id'
+    | '/join'
   id:
     | '__root__'
     | '/'
@@ -131,15 +151,17 @@ export interface FileRouteTypes {
     | '/login'
     | '/register'
     | '/classes/$id'
+    | '/join/$id'
     | '/lobby/$id'
     | '/room/$id'
+    | '/join/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AdminRoute: typeof AdminRoute
   DashboardRoute: typeof DashboardRoute
-  JoinRoute: typeof JoinRoute
+  JoinRoute: typeof JoinRouteWithChildren
   LoginRoute: typeof LoginRoute
   RegisterRoute: typeof RegisterRoute
   ClassesIdRoute: typeof ClassesIdRoute
@@ -198,6 +220,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ClassesIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/join/': {
+      id: '/join/'
+      path: '/'
+      fullPath: '/join/'
+      preLoaderRoute: typeof JoinIndexRouteImport
+      parentRoute: typeof JoinRoute
+    }
+    '/join/$id': {
+      id: '/join/$id'
+      path: '/$id'
+      fullPath: '/join/$id'
+      preLoaderRoute: typeof JoinIdRouteImport
+      parentRoute: typeof JoinRoute
+    }
     '/lobby/$id': {
       id: '/lobby/$id'
       path: '/lobby/$id'
@@ -215,11 +251,23 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface JoinRouteChildren {
+  JoinIdRoute: typeof JoinIdRoute
+  JoinIndexRoute: typeof JoinIndexRoute
+}
+
+const JoinRouteChildren: JoinRouteChildren = {
+  JoinIdRoute: JoinIdRoute,
+  JoinIndexRoute: JoinIndexRoute,
+}
+
+const JoinRouteWithChildren = JoinRoute._addFileChildren(JoinRouteChildren)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AdminRoute: AdminRoute,
   DashboardRoute: DashboardRoute,
-  JoinRoute: JoinRoute,
+  JoinRoute: JoinRouteWithChildren,
   LoginRoute: LoginRoute,
   RegisterRoute: RegisterRoute,
   ClassesIdRoute: ClassesIdRoute,
