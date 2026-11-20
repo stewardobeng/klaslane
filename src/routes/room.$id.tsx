@@ -300,7 +300,7 @@ function Room() {
                 <div className="flex shrink-0 gap-2 overflow-x-auto pb-1">{everyone.filter((p) => p.id !== focus.id).map((p) => <div key={p.id} className="w-40 shrink-0"><Tile p={p} speaking={speaker === p.id && p.mic} pinned={false} onPin={() => setPinned(p.id)} stream={p.local ? stream : null} /></div>)}</div>
               </>
             ) : (
-              <div className="grid flex-1 content-center gap-3 overflow-auto" style={{ gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, ${everyone.length > 4 ? 260 : 340}px), 1fr))` }}>
+              <div className="grid min-h-0 flex-1 auto-rows-min content-center gap-2 overflow-auto sm:gap-3" style={{ gridTemplateColumns: `repeat(auto-fit, minmax(min(46%, ${everyone.length > 4 ? 260 : 340}px), 1fr))` }}>
                 {everyone.map((p) => <Tile key={p.id} p={p} speaking={speaker === p.id && p.mic} pinned={false} onPin={() => setPinned(p.id)} stream={p.local ? stream : null} />)}
               </div>
             )}
