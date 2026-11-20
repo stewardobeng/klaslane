@@ -7,7 +7,6 @@ import {
   RoomEvent,
   Track,
   type LocalTrackPublication,
-  type RemoteTrack,
   type RemoteTrackPublication,
   type VideoTrack,
 } from "livekit-client";
@@ -32,8 +31,8 @@ import { Input } from "@/components/ui/input";
 import {
   api,
   type ChatMessage,
-  type Klass,
   type JoinResult,
+  type Klass,
   type Recording,
   type Stroke,
   type Task,
@@ -90,6 +89,31 @@ function snapshot(room: Room): Tile[] {
   return tiles;
 }
 
+/**
+ * Largest 16:9 tile that fits `count` tiles inside `width` x `height`.
+ *
+ * Sizing this in CSS alone overflows the stage as soon as the side panel closes or the
+ * window is short, which pushed the control bar out of the viewport. Computing the size
+ * keeps every frame fully visible with no page scrolling.
+ */
+function fitGrid(count: number, width: number, height: number, gap = 12) {
+  if (count < 1 || width < 40 || height < 40) return { cols: 1, rows: 1, tileW: 0, tileH: 0 };
+  let best = { cols: 1, rows: 1, tileW: 0, tileH: 0, area: 0 };
+  for (let cols = 1; cols <= count; cols += 1) {
+    const rows = Math.ceil(count / cols);
+    let tileW = (width - gap * (cols - 1)) / cols;
+    let tileH = (tileW * 9) / 16;
+    const needed = tileH * rows + gap * (rows - 1);
+    if (needed > height) {
+      tileH = (height - gap * (rows - 1)) / rows;
+      tileW = (tileH * 16) / 9;
+    }
+    const area = tileW * tileH;
+    if (area > best.area) best = { cols, rows, tileW, tileH, area };
+  }
+  return best;
+}
+
 function VideoSurface({ track, muted }: { track?: VideoTrack; muted?: boolean }) {
   const ref = useRef<HTMLVideoElement | null>(null);
   useEffect(() => {
@@ -124,6 +148,62 @@ function AudioSurface({ track }: { track?: Track }) {
   return <audio ref={ref} autoPlay />;
 }
 
+type DockItem = {
+  key: string;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  onClick: () => void;
+  tone?: "default" | "active" | "muted" | "danger";
+};
+
+/**
+ * Floating control dock, in the spirit of the macOS dock: it rises from the bottom edge on
+ * pointer or keyboard activity, magnifies on hover and settles back down after a few seconds.
+ *
+ * It is a DOM element only. LiveKit Egress records the published media tracks from the SFU,
+ * not the browser window, so the dock and every other control can never appear in a recording.
+ */
+function ControlDock({ items, visible }: { items: DockItem[]; visible: boolean }) {
+  return (
+    <div
+      className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center pb-3"
+      aria-hidden={!visible}
+    >
+      <div
+        className={`pointer-events-auto flex items-end gap-1.5 rounded-[26px] border border-white/10 bg-black/55 px-2.5 py-2 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.85)] backdrop-blur-xl transition-all duration-300 ease-out ${
+          visible ? "translate-y-0 scale-100 opacity-100" : "translate-y-[140%] scale-95 opacity-0"
+        }`}
+      >
+        {items.map((item) => {
+          const tone =
+            item.tone === "danger"
+              ? "bg-destructive text-white hover:bg-destructive/90"
+              : item.tone === "muted"
+                ? "bg-white/10 text-destructive hover:bg-white/20"
+                : item.tone === "active"
+                  ? "bg-primary text-primary-foreground hover:bg-primary/90"
+                  : "bg-white/[0.08] text-white hover:bg-white/[0.16]";
+          return (
+            <button
+              key={item.key}
+              type="button"
+              onClick={item.onClick}
+              aria-label={item.label}
+              title={item.label}
+              className={`group relative grid size-11 place-items-center rounded-full transition-all duration-200 ease-out hover:z-10 hover:-translate-y-1 hover:scale-[1.18] focus-visible:z-10 focus-visible:-translate-y-1 focus-visible:scale-[1.18] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${tone}`}
+            >
+              <item.icon className="size-[18px]" />
+              <span className="pointer-events-none absolute -top-9 whitespace-nowrap rounded-md bg-black/85 px-2 py-1 text-[11px] font-medium text-white opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100">
+                {item.label}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function RoomPage() {
   const { id } = Route.useParams();
   const nav = useNavigate();
@@ -131,13 +211,17 @@ function RoomPage() {
 
   const roomRef = useRef<Room | null>(null);
   const socketRef = useRef<RoomSocket | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const stageInnerRef = useRef<HTMLDivElement | null>(null);
+  const hideTimer = useRef<number | null>(null);
+
   const [join, setJoin] = useState<JoinResult | null>(null);
   const [klass, setKlass] = useState<Klass | null>(null);
   const [tiles, setTiles] = useState<Tile[]>([]);
   const [status, setStatus] = useState<"connecting" | "connected" | "waiting" | "denied" | "lost">(
     "connecting",
   );
-  const [panel, setPanel] = useState<"chat" | "people" | "none">("chat");
+  const [panel, setPanel] = useState<"chat" | "people" | "none">("none");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [hands, setHands] = useState<HandEntry[]>([]);
@@ -148,8 +232,11 @@ function RoomPage() {
   const [canDraw, setCanDraw] = useState(false);
   const [micOn, setMicOn] = useState(true);
   const [camOn, setCamOn] = useState(true);
+  const [dockVisible, setDockVisible] = useState(true);
+  const [stageSize, setStageSize] = useState({ w: 0, h: 0 });
 
   const ptoken = join?.participant_token ?? "";
+  const isHost = join?.is_host ?? false;
 
   /* ---------- boot ---------- */
   useEffect(() => {
@@ -178,6 +265,41 @@ function RoomPage() {
       setCamOn(local.isCameraEnabled);
     }
   }, []);
+
+  /* ---------- stage measurement keeps every tile inside the viewport ---------- */
+  useEffect(() => {
+    const el = stageInnerRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      setStageSize({ w: el.clientWidth, h: el.clientHeight });
+    });
+    observer.observe(el);
+    setStageSize({ w: el.clientWidth, h: el.clientHeight });
+    return () => observer.disconnect();
+  }, [status, panel]);
+
+  /* ---------- dock auto-hide ---------- */
+  const revealDock = useCallback(() => {
+    setDockVisible(true);
+    if (hideTimer.current) window.clearTimeout(hideTimer.current);
+    hideTimer.current = window.setTimeout(() => setDockVisible(false), 4000);
+  }, []);
+
+  useEffect(() => {
+    revealDock();
+    const onMove = (e: PointerEvent) => {
+      if (e.clientY > window.innerHeight - 170) revealDock();
+      else if (!hideTimer.current) revealDock();
+    };
+    const onKey = () => revealDock();
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("keydown", onKey);
+      if (hideTimer.current) window.clearTimeout(hideTimer.current);
+    };
+  }, [revealDock]);
 
   /* ---------- livekit ---------- */
   useEffect(() => {
@@ -296,11 +418,6 @@ function RoomPage() {
         setTasks((prev) => [...prev, e.task as Task]);
         toast.message("New task from the host");
         break;
-      case "task_results":
-        setTasks((prev) =>
-          prev.map((t) => (t.id === e.task_id ? { ...t, options: t.options } : t)),
-        );
-        break;
       case "recording":
         if (e.event === "started") toast.message("Recording started");
         if (e.event === "ready") toast.success("Recording is ready to download");
@@ -330,12 +447,14 @@ function RoomPage() {
     if (!room) return;
     await room.localParticipant.setMicrophoneEnabled(!micOn);
     setMicOn(!micOn);
+    revealDock();
   }
   async function toggleCam() {
     const room = roomRef.current;
     if (!room) return;
     await room.localParticipant.setCameraEnabled(!camOn);
     setCamOn(!camOn);
+    revealDock();
   }
   async function shareScreen() {
     const room = roomRef.current;
@@ -367,20 +486,81 @@ function RoomPage() {
     const text = draft.trim();
     if (!text) return;
     setDraft("");
-    if (socketRef.current) socketRef.current.chat(text);
+    socketRef.current?.chat(text);
   }
   function leave() {
     clearRoomSession(id);
     void nav({ to: "/dashboard" });
   }
 
-  const isHost = join?.is_host ?? false;
   const screenTile = tiles.find((t) => t.screen);
   const speaker = useMemo(() => tiles.find((t) => t.speaking)?.name, [tiles]);
+  const grid = useMemo(
+    () => fitGrid(tiles.length, stageSize.w, stageSize.h),
+    [tiles.length, stageSize.w, stageSize.h],
+  );
+
+  const dockItems: DockItem[] = [
+    {
+      key: "mic",
+      label: micOn ? "Mute microphone" : "Unmute microphone",
+      icon: micOn ? Mic : MicOff,
+      onClick: toggleMic,
+      tone: micOn ? "default" : "muted",
+    },
+    {
+      key: "cam",
+      label: camOn ? "Turn camera off" : "Turn camera on",
+      icon: camOn ? VideoIcon : VideoOff,
+      onClick: toggleCam,
+      tone: camOn ? "default" : "muted",
+    },
+    { key: "screen", label: "Share screen", icon: MonitorUp, onClick: shareScreen },
+    { key: "hand", label: "Raise hand", icon: Hand, onClick: () => socketRef.current?.raiseHand() },
+    {
+      key: "react",
+      label: "Send a reaction",
+      icon: Smile,
+      onClick: () => socketRef.current?.reaction("👍"),
+    },
+    {
+      key: "board",
+      label: "Whiteboard",
+      icon: Pencil,
+      onClick: () => setWhiteboard((v) => !v),
+      tone: whiteboard ? "active" : "default",
+    },
+    {
+      key: "people",
+      label: "Participants",
+      icon: Users,
+      onClick: () => setPanel((p) => (p === "people" ? "none" : "people")),
+      tone: panel === "people" ? "active" : "default",
+    },
+    {
+      key: "chat",
+      label: "Chat",
+      icon: MessageSquare,
+      onClick: () => setPanel((p) => (p === "chat" ? "none" : "chat")),
+      tone: panel === "chat" ? "active" : "default",
+    },
+    ...(isHost
+      ? [
+          {
+            key: "record",
+            label: recording ? "Stop recording" : "Record session",
+            icon: Circle,
+            onClick: toggleRecording,
+            tone: (recording ? "active" : "default") as DockItem["tone"],
+          },
+        ]
+      : []),
+    { key: "leave", label: "Leave class", icon: PhoneOff, onClick: leave, tone: "danger" },
+  ];
 
   if (status === "denied") {
     return (
-      <div className="grid min-h-screen place-items-center p-6 text-center">
+      <div className="grid min-h-dvh place-items-center p-6 text-center">
         <div>
           <h1 className="text-2xl font-bold">Not admitted</h1>
           <p className="mt-2 text-muted-foreground">The host did not admit you to this class.</p>
@@ -394,7 +574,7 @@ function RoomPage() {
 
   if (status === "waiting") {
     return (
-      <div className="chalk-grid grid min-h-screen place-items-center p-6 text-center">
+      <div className="chalk-grid grid min-h-dvh place-items-center p-6 text-center">
         <div className="max-w-md">
           <div className="mx-auto flex size-14 items-center justify-center rounded-full bg-primary/10">
             <Circle className="size-6 animate-pulse text-primary" />
@@ -412,194 +592,116 @@ function RoomPage() {
   }
 
   return (
-    <div className="flex h-screen flex-col bg-[oklch(0.16_0.02_265)] text-foreground">
-      {/* top bar */}
+    <div className="flex h-dvh flex-col overflow-hidden bg-[oklch(0.16_0.02_265)] text-foreground">
+      {/* Slim status bar; every control lives in the floating dock. */}
       <header className="flex h-14 shrink-0 items-center gap-3 border-b border-white/10 px-4">
         <div className="min-w-0">
           <p className="truncate text-sm font-semibold">{klass?.title ?? "Live class"}</p>
           <p className="text-xs text-white/50">
             {tiles.length} connected{speaker ? ` · ${speaker} speaking` : ""}
-            {recording ? " · recording" : ""}
           </p>
         </div>
         {recording && (
-          <span className="ml-2 inline-flex items-center gap-1.5 rounded-full bg-destructive/20 px-2 py-1 text-[11px] font-semibold text-destructive">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-destructive/20 px-2 py-1 text-[11px] font-semibold text-destructive">
             <span className="size-1.5 animate-pulse rounded-full bg-destructive" /> REC
           </span>
         )}
-        <div className="ml-auto flex items-center gap-1.5">
-          {isHost && (
-            <Button
-              size="sm"
-              variant={recording ? "destructive" : "secondary"}
-              onClick={toggleRecording}
-            >
-              <Circle className="mr-1.5 size-3.5" /> {recording ? "Stop rec" : "Record"}
-            </Button>
-          )}
-          <Button
-            size="icon"
-            variant="ghost"
-            aria-label="Whiteboard"
-            onClick={() => setWhiteboard((v) => !v)}
-          >
-            <Pencil className="size-4" />
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            aria-label="People"
-            onClick={() => setPanel((p) => (p === "people" ? "none" : "people"))}
-          >
-            <Users className="size-4" />
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            aria-label="Chat"
-            onClick={() => setPanel((p) => (p === "chat" ? "none" : "chat"))}
-          >
-            <MessageSquare className="size-4" />
-          </Button>
-        </div>
       </header>
 
       <div className="flex min-h-0 flex-1">
-        {/* stage */}
-        <div className="relative flex min-w-0 flex-1 flex-col p-3">
-          {screenTile ? (
-            <div className="flex min-h-0 flex-1 items-center justify-center">
-              <div className="aspect-video max-h-full w-auto max-w-full overflow-hidden rounded-xl bg-black ring-1 ring-white/10">
-                <VideoSurface track={screenTile.screen} />
-              </div>
-            </div>
-          ) : (
-            <div
-              className={`grid min-h-0 flex-1 content-center justify-center gap-3 ${tiles.length <= 1 ? "grid-cols-1" : tiles.length <= 4 ? "grid-cols-2" : "grid-cols-3"}`}
-            >
-              {tiles.map((t) => (
+        {/* bottom padding reserves the dock strip so the floating controls never cover the video */}
+        <div ref={stageRef} className="relative min-h-0 min-w-0 flex-1 px-2 pt-2 pb-[86px]">
+          <div ref={stageInnerRef} className="relative h-full w-full">
+            {screenTile ? (
+              <div className="flex h-full w-full items-center justify-center">
                 <div
-                  key={t.identity}
-                  className={`relative aspect-video w-full overflow-hidden rounded-xl bg-black ring-2 transition-all ${t.speaking ? "ring-primary" : "ring-transparent"}`}
+                  className="overflow-hidden rounded-xl bg-black ring-1 ring-white/10"
+                  style={{
+                    width: Math.min(stageSize.w, (stageSize.h * 16) / 9),
+                    height: Math.min(stageSize.h, (stageSize.w * 9) / 16),
+                  }}
                 >
-                  {t.video && t.camEnabled ? (
-                    <VideoSurface track={t.video} muted={t.isLocal} />
-                  ) : (
-                    <div className="grid h-full w-full place-items-center bg-white/5">
-                      <span className="grid size-16 place-items-center rounded-full bg-white/10 text-xl font-bold uppercase">
-                        {t.name.slice(0, 2)}
-                      </span>
-                    </div>
-                  )}
-                  {t.audio && <AudioSurface track={t.audio} />}
-                  <div className="absolute inset-x-2 bottom-2 flex items-center gap-2 rounded-lg bg-black/50 px-2 py-1 text-xs backdrop-blur">
-                    <span className="truncate font-medium">
-                      {t.name}
-                      {t.isLocal ? " (you)" : ""}
-                    </span>
-                    {!t.micEnabled && <MicOff className="ml-auto size-3.5 text-destructive" />}
-                  </div>
+                  <VideoSurface track={screenTile.screen} />
                 </div>
-              ))}
-            </div>
-          )}
-
-          {/* reactions */}
-          <div className="pointer-events-none absolute bottom-24 right-6 flex flex-col gap-1">
-            {reactions.map((r) => (
-              <span
-                key={r.id}
-                className="animate-fade-in rounded-full bg-white/10 px-2 py-1 text-sm backdrop-blur"
-              >
-                {r.emoji} {r.name}
-              </span>
-            ))}
-          </div>
-
-          {/* controls */}
-          <div className="mt-3 flex items-center justify-center gap-2">
-            <Button
-              size="icon"
-              variant={micOn ? "secondary" : "destructive"}
-              onClick={toggleMic}
-              aria-label="Toggle microphone"
-              className="size-11 rounded-full"
-            >
-              {micOn ? <Mic className="size-5" /> : <MicOff className="size-5" />}
-            </Button>
-            <Button
-              size="icon"
-              variant={camOn ? "secondary" : "destructive"}
-              onClick={toggleCam}
-              aria-label="Toggle camera"
-              className="size-11 rounded-full"
-            >
-              {camOn ? <VideoIcon className="size-5" /> : <VideoOff className="size-5" />}
-            </Button>
-            <Button
-              size="icon"
-              variant="secondary"
-              onClick={shareScreen}
-              aria-label="Share screen"
-              className="size-11 rounded-full"
-            >
-              <MonitorUp className="size-5" />
-            </Button>
-            <Button
-              size="icon"
-              variant="secondary"
-              aria-label="Raise hand"
-              className="size-11 rounded-full"
-              onClick={() => socketRef.current?.raiseHand()}
-            >
-              <Hand className="size-5" />
-            </Button>
-            <Button
-              size="icon"
-              variant="secondary"
-              aria-label="Send reaction"
-              className="size-11 rounded-full"
-              onClick={() => socketRef.current?.reaction("👍")}
-            >
-              <Smile className="size-5" />
-            </Button>
-            <Button
-              size="icon"
-              variant="destructive"
-              aria-label="Leave"
-              className="size-11 rounded-full"
-              onClick={leave}
-            >
-              <PhoneOff className="size-5" />
-            </Button>
-          </div>
-
-          {hands.length > 0 && (
-            <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5 text-xs">
-              {hands.map((h) => (
-                <button
-                  key={h.participant_id}
-                  onClick={() => socketRef.current?.lowerHandFor(h.participant_id)}
-                  className="rounded-full bg-warning/20 px-2 py-1 font-medium text-warning"
+              </div>
+            ) : (
+              <div className="flex h-full w-full items-center justify-center">
+                <div
+                  className="grid"
+                  style={{
+                    gridTemplateColumns: `repeat(${grid.cols}, ${Math.floor(grid.tileW)}px)`,
+                    gap: 12,
+                    justifyContent: "center",
+                  }}
                 >
-                  ✋ {h.display_name}
-                </button>
+                  {tiles.map((t) => (
+                    <div
+                      key={t.identity}
+                      className={`relative overflow-hidden rounded-xl bg-black ring-2 transition-all ${
+                        t.speaking ? "ring-primary" : "ring-transparent"
+                      }`}
+                      style={{ width: Math.floor(grid.tileW), height: Math.floor(grid.tileH) }}
+                    >
+                      {t.video && t.camEnabled ? (
+                        <VideoSurface track={t.video} muted={t.isLocal} />
+                      ) : (
+                        <div className="grid h-full w-full place-items-center bg-white/5">
+                          <span className="grid size-14 place-items-center rounded-full bg-white/10 text-lg font-bold uppercase">
+                            {t.name.slice(0, 2)}
+                          </span>
+                        </div>
+                      )}
+                      {t.audio && <AudioSurface track={t.audio} />}
+                      <div className="absolute inset-x-2 bottom-2 flex items-center gap-2 rounded-lg bg-black/50 px-2 py-1 text-xs backdrop-blur">
+                        <span className="truncate font-medium">
+                          {t.name}
+                          {t.isLocal ? " (you)" : ""}
+                        </span>
+                        {!t.micEnabled && <MicOff className="ml-auto size-3.5 text-destructive" />}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="pointer-events-none absolute bottom-24 right-4 flex flex-col gap-1">
+              {reactions.map((r) => (
+                <span
+                  key={r.id}
+                  className="animate-fade-in rounded-full bg-white/10 px-2 py-1 text-sm backdrop-blur"
+                >
+                  {r.emoji} {r.name}
+                </span>
               ))}
             </div>
-          )}
 
-          {whiteboard && (
-            <Whiteboard
-              classId={id}
-              ptoken={ptoken}
-              canDraw={canDraw || isHost}
-              socket={socketRef.current}
-              onClose={() => setWhiteboard(false)}
-            />
-          )}
+            {hands.length > 0 && (
+              <div className="absolute left-1/2 top-3 flex -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 text-xs">
+                {hands.map((h) => (
+                  <button
+                    key={h.participant_id}
+                    onClick={() => socketRef.current?.lowerHandFor(h.participant_id)}
+                    className="rounded-full bg-warning/20 px-2 py-1 font-medium text-warning backdrop-blur"
+                  >
+                    ✋ {h.display_name}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {whiteboard && (
+              <Whiteboard
+                classId={id}
+                ptoken={ptoken}
+                canDraw={canDraw || isHost}
+                socket={socketRef.current}
+                onClose={() => setWhiteboard(false)}
+              />
+            )}
+          </div>
         </div>
 
-        {/* side panel */}
         {panel !== "none" && (
           <aside className="flex w-80 shrink-0 flex-col border-l border-white/10">
             {panel === "chat" ? (
@@ -679,6 +781,8 @@ function RoomPage() {
           </aside>
         )}
       </div>
+
+      <ControlDock items={dockItems} visible={dockVisible} />
     </div>
   );
 }
@@ -797,7 +901,6 @@ function Whiteboard({
   function move(e: React.PointerEvent<HTMLCanvasElement>) {
     if (!drawing.current || !current.current) return;
     current.current.points.push(pos(e));
-    redraw();
     const ctx = canvasRef.current?.getContext("2d");
     if (!ctx || !current.current) return;
     ctx.beginPath();
@@ -824,7 +927,7 @@ function Whiteboard({
   }
 
   return (
-    <div className="absolute inset-3 z-20 flex flex-col rounded-xl border border-white/15 bg-[#0b1220]">
+    <div className="absolute inset-2 z-20 flex flex-col rounded-xl border border-white/15 bg-[#0b1220]">
       <div className="flex items-center gap-2 border-b border-white/10 p-2">
         <span className="text-sm font-semibold">Whiteboard</span>
         <div className="ml-2 flex gap-1">
@@ -877,7 +980,9 @@ function Whiteboard({
         onPointerMove={move}
         onPointerUp={end}
         onPointerLeave={end}
-        className={`min-h-0 flex-1 touch-none bg-[#0b1220] ${canDraw ? "cursor-crosshair" : "cursor-not-allowed"}`}
+        className={`min-h-0 flex-1 touch-none bg-[#0b1220] ${
+          canDraw ? "cursor-crosshair" : "cursor-not-allowed"
+        }`}
       />
       {!canDraw && (
         <p className="p-2 text-center text-xs text-white/40">
