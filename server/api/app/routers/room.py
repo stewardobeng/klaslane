@@ -1,0 +1,326 @@
+"""In-room resources: chat, whiteboard, tasks and shared documents."""
+from __future__ import annotations
+
+import mimetypes
+import os
+import secrets
+import uuid
+from pathlib import Path
+
+from fastapi import APIRouter, File, HTTPException, UploadFile, status
+from fastapi.responses import FileResponse
+from sqlalchemy import select
+
+from ..config import settings
+from ..deps import CurrentUser, DbSession, audit, get_class_for_read, get_managed_class
+from ..models import (
+    ChatMessage,
+    ClassParticipant,
+    Document,
+    ParticipantRole,
+    Task,
+    TaskKind,
+    TaskResponse,
+    WhiteboardPage,
+    utcnow,
+)
+from ..schemas import (
+    ChatMessageOut,
+    ChatSendIn,
+    DocumentOut,
+    TaskCreateIn,
+    TaskOut,
+    TaskRespondIn,
+    TaskResultsOut,
+    WhiteboardPageOut,
+    WhiteboardSaveIn,
+)
+from ..tokens import ParticipantContext
+from ..ws import hub
+
+router = APIRouter(tags=["room"])
+
+HOST_ROLES = (ParticipantRole.host, ParticipantRole.instructor)
+ALLOWED_UPLOAD = {
+    "application/pdf": ".pdf",
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+}
+
+
+# ---------------- chat ----------------
+@router.get("/classes/{class_id}/chat", response_model=list[ChatMessageOut])
+def list_chat(class_id: uuid.UUID, user: CurrentUser, db: DbSession, limit: int = 200):
+    klass = get_class_for_read(db, class_id, user)
+    rows = db.scalars(
+        select(ChatMessage)
+        .where(ChatMessage.class_id == klass.id, ChatMessage.deleted_at.is_(None))
+        .order_by(ChatMessage.created_at.asc())
+        .limit(min(limit, 500))
+    ).all()
+    return [ChatMessageOut.model_validate(m) for m in rows]
+
+
+@router.post("/classes/{class_id}/chat", response_model=ChatMessageOut)
+async def send_chat(class_id: uuid.UUID, payload: ChatSendIn, ctx: ParticipantContext, db: DbSession):
+    participant, klass = ctx
+    if klass.status.value == "ended":
+        raise HTTPException(status_code=409, detail="This class has ended")
+    msg = ChatMessage(
+        class_id=klass.id,
+        user_id=participant.user_id,
+        participant_id=participant.id,
+        display_name=participant.display_name,
+        text=payload.text.strip(),
+    )
+    db.add(msg)
+    db.commit()
+    out = ChatMessageOut.model_validate(msg)
+    await hub.broadcast(
+        str(klass.id), {"type": "chat", "message": out.model_dump(mode="json")}, skip=None
+    )
+    return out
+
+
+@router.delete("/classes/{class_id}/chat/{message_id}", status_code=204)
+async def delete_chat(class_id: uuid.UUID, message_id: uuid.UUID, ctx: ParticipantContext, db: DbSession):
+    participant, klass = ctx
+    msg = db.get(ChatMessage, message_id)
+    if not msg or msg.class_id != klass.id:
+        raise HTTPException(status_code=404, detail="Message not found")
+    own = msg.participant_id == participant.id
+    host = participant.role in HOST_ROLES
+    if not (own or host):
+        raise HTTPException(status_code=403, detail="You can only delete your own messages")
+    msg.deleted_at = utcnow()
+    db.commit()
+    await hub.broadcast(str(klass.id), {"type": "chat_deleted", "message_id": str(msg.id)})
+
+
+# ---------------- whiteboard ----------------
+@router.get("/classes/{class_id}/whiteboard", response_model=list[WhiteboardPageOut])
+def get_whiteboard(class_id: uuid.UUID, ctx: ParticipantContext, db: DbSession):
+    _, klass = ctx
+    pages = db.scalars(
+        select(WhiteboardPage).where(WhiteboardPage.class_id == klass.id).order_by(WhiteboardPage.page_index)
+    ).all()
+    if not pages:
+        page = WhiteboardPage(class_id=klass.id, page_index=0, strokes=[])
+        db.add(page)
+        db.commit()
+        pages = [page]
+    return [WhiteboardPageOut.model_validate(p) for p in pages]
+
+
+@router.put("/classes/{class_id}/whiteboard", response_model=WhiteboardPageOut)
+async def save_whiteboard(class_id: uuid.UUID, payload: WhiteboardSaveIn, ctx: ParticipantContext, db: DbSession):
+    participant, klass = ctx
+    if participant.role not in HOST_ROLES and not participant.can_draw:
+        raise HTTPException(status_code=403, detail="The host has not granted you drawing permission")
+    page = db.scalar(
+        select(WhiteboardPage).where(
+            WhiteboardPage.class_id == klass.id, WhiteboardPage.page_index == payload.page_index
+        )
+    )
+    if not page:
+        page = WhiteboardPage(class_id=klass.id, page_index=payload.page_index, strokes=[])
+        db.add(page)
+    page.strokes = payload.strokes
+    page.updated_at = utcnow()
+    db.commit()
+    await hub.broadcast(
+        str(klass.id),
+        {"type": "whiteboard", "page_index": payload.page_index, "strokes": payload.strokes, "by": str(participant.id)},
+        skip=str(participant.id),
+    )
+    return WhiteboardPageOut.model_validate(page)
+
+
+# ---------------- tasks ----------------
+@router.get("/classes/{class_id}/tasks", response_model=list[TaskOut])
+def list_tasks(class_id: uuid.UUID, ctx: ParticipantContext, db: DbSession):
+    _, klass = ctx
+    rows = db.scalars(select(Task).where(Task.class_id == klass.id).order_by(Task.created_at)).all()
+    return [TaskOut.model_validate(t) for t in rows]
+
+
+@router.post("/classes/{class_id}/tasks", response_model=TaskOut, status_code=201)
+async def create_task(class_id: uuid.UUID, payload: TaskCreateIn, user: CurrentUser, db: DbSession):
+    klass = get_managed_class(db, class_id, user)
+    if payload.kind in ("poll", "quiz") and len(payload.options) < 2:
+        raise HTTPException(status_code=422, detail="Polls and quizzes need at least two options")
+    task = Task(
+        class_id=klass.id,
+        kind=TaskKind(payload.kind),
+        title=payload.title.strip(),
+        options=payload.options,
+        correct_index=payload.correct_index,
+        is_open=True,
+    )
+    db.add(task)
+    audit(db, "task.created", actor_id=user.id, class_id=klass.id, kind=payload.kind)
+    db.commit()
+    out = TaskOut.model_validate(task)
+    await hub.broadcast(str(klass.id), {"type": "task", "task": out.model_dump(mode="json")})
+    return out
+
+
+@router.post("/classes/{class_id}/tasks/{task_id}/close", response_model=TaskOut)
+async def close_task(class_id: uuid.UUID, task_id: uuid.UUID, user: CurrentUser, db: DbSession):
+    klass = get_managed_class(db, class_id, user)
+    task = db.get(Task, task_id)
+    if not task or task.class_id != klass.id:
+        raise HTTPException(status_code=404, detail="Task not found")
+    task.is_open = False
+    task.closed_at = utcnow()
+    db.commit()
+    out = TaskOut.model_validate(task)
+    await hub.broadcast(str(klass.id), {"type": "task_closed", "task_id": str(task.id)})
+    return out
+
+
+@router.post("/classes/{class_id}/tasks/{task_id}/respond")
+async def respond_task(class_id: uuid.UUID, task_id: uuid.UUID, payload: TaskRespondIn, ctx: ParticipantContext, db: DbSession):
+    participant, klass = ctx
+    task = db.get(Task, task_id)
+    if not task or task.class_id != klass.id:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if not task.is_open:
+        raise HTTPException(status_code=409, detail="This task is closed")
+    existing = db.scalar(
+        select(TaskResponse).where(TaskResponse.task_id == task.id, TaskResponse.participant_id == participant.id)
+    )
+    if existing:
+        raise HTTPException(status_code=409, detail="You already answered this task")
+    resp = TaskResponse(
+        task_id=task.id,
+        user_id=participant.user_id,
+        participant_id=participant.id,
+        display_name=participant.display_name,
+        answer_index=payload.answer_index,
+        text=payload.text,
+        file_name=payload.file_name,
+    )
+    db.add(resp)
+    db.commit()
+    counts = _task_counts(db, task)
+    await hub.broadcast_to_roles(
+        str(klass.id),
+        {"type": "task_results", "task_id": str(task.id), "counts": counts, "total": sum(counts)},
+        HOST_ROLES,
+    )
+    return {"ok": True}
+
+
+def _task_counts(db, task: Task) -> list[int]:
+    rows = db.scalars(select(TaskResponse).where(TaskResponse.task_id == task.id)).all()
+    counts = [0] * max(len(task.options or []), 1)
+    for r in rows:
+        if r.answer_index is not None and 0 <= r.answer_index < len(counts):
+            counts[r.answer_index] += 1
+    if task.kind == TaskKind.file:
+        counts = [len(rows)]
+    return counts
+
+
+@router.get("/classes/{class_id}/tasks/{task_id}/results", response_model=TaskResultsOut)
+def task_results(class_id: uuid.UUID, task_id: uuid.UUID, user: CurrentUser, db: DbSession):
+    klass = get_managed_class(db, class_id, user)
+    task = db.get(Task, task_id)
+    if not task or task.class_id != klass.id:
+        raise HTTPException(status_code=404, detail="Task not found")
+    rows = db.scalars(select(TaskResponse).where(TaskResponse.task_id == task.id)).all()
+    return TaskResultsOut(
+        task=TaskOut.model_validate(task),
+        counts=_task_counts(db, task),
+        responses=[
+            {
+                "display_name": r.display_name,
+                "answer_index": r.answer_index,
+                "text": r.text,
+                "file_name": r.file_name,
+                "at": r.created_at.isoformat(),
+            }
+            for r in rows
+        ],
+    )
+
+
+# ---------------- documents ----------------
+@router.get("/classes/{class_id}/documents", response_model=list[DocumentOut])
+def list_documents(class_id: uuid.UUID, ctx: ParticipantContext, db: DbSession):
+    _, klass = ctx
+    rows = db.scalars(
+        select(Document).where(Document.class_id == klass.id).order_by(Document.created_at.desc())
+    ).all()
+    return [DocumentOut.model_validate(d) for d in rows]
+
+
+@router.post("/classes/{class_id}/documents", response_model=DocumentOut, status_code=201)
+async def upload_document(class_id: uuid.UUID, ctx: ParticipantContext, db: DbSession, file: UploadFile = File(...)):
+    participant, klass = ctx
+    if participant.role not in HOST_ROLES:
+        raise HTTPException(status_code=403, detail="Only hosts can share documents")
+    mime = (file.content_type or "").lower()
+    if mime not in ALLOWED_UPLOAD:
+        raise HTTPException(status_code=415, detail="Only PDF, PNG, JPEG or WebP files are allowed")
+    ext = ALLOWED_UPLOAD[mime]
+    os.makedirs(settings.uploads_dir, exist_ok=True)
+    stored = f"{uuid.uuid4().hex}{ext}"
+    dest = Path(settings.uploads_dir) / stored
+    size = 0
+    limit = settings.upload_max_mb * 1024 * 1024
+    with dest.open("wb") as fh:
+        while chunk := await file.read(1024 * 256):
+            size += len(chunk)
+            if size > limit:
+                fh.close()
+                dest.unlink(missing_ok=True)
+                raise HTTPException(status_code=413, detail=f"File exceeds {settings.upload_max_mb} MB")
+            fh.write(chunk)
+    doc = Document(
+        class_id=klass.id,
+        uploader_id=participant.user_id,
+        original_name=file.filename or stored,
+        stored_name=stored,
+        mime_type=mime,
+        size_bytes=size,
+        page_count=1,
+        current_page=1,
+    )
+    db.add(doc)
+    db.commit()
+    out = DocumentOut.model_validate(doc)
+    await hub.broadcast(str(klass.id), {"type": "document", "document": out.model_dump(mode="json")})
+    return out
+
+
+@router.get("/documents/{document_id}/file")
+def get_document_file(document_id: uuid.UUID, ctx: ParticipantContext, db: DbSession):
+    _, _klass = ctx
+    doc = db.get(Document, document_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    path = Path(settings.uploads_dir) / doc.stored_name
+    if not path.exists():
+        raise HTTPException(status_code=410, detail="File no longer available")
+    return FileResponse(path, media_type=doc.mime_type, filename=doc.original_name)
+
+
+@router.patch("/classes/{class_id}/documents/{document_id}", response_model=DocumentOut)
+async def set_document_page(class_id: uuid.UUID, document_id: uuid.UUID, ctx: ParticipantContext, db: DbSession, page: int = 1):
+    participant, klass = ctx
+    if participant.role not in HOST_ROLES:
+        raise HTTPException(status_code=403, detail="Only hosts can navigate documents")
+    doc = db.get(Document, document_id)
+    if not doc or doc.class_id != klass.id:
+        raise HTTPException(status_code=404, detail="Document not found")
+    doc.current_page = max(1, min(page, max(doc.page_count, 1)))
+    db.commit()
+    out = DocumentOut.model_validate(doc)
+    await hub.broadcast(
+        str(klass.id),
+        {"type": "document_page", "document_id": str(doc.id), "page": doc.current_page},
+    )
+    return out

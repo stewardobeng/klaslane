@@ -1,94 +1,85 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
-import { Video, PenTool, MessageSquare, ListChecks, Hand, FileText } from "lucide-react";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { ArrowRight, MonitorUp, PencilLine, Radio, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Logo } from "@/components/app/AppShell";
-import { useDemo } from "@/lib/demo";
 
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
       { title: "Chalkline — Teach live, together" },
-      { name: "description", content: "A virtual classroom with live video, shared whiteboard, chat, polls and quizzes." },
-      { property: "og:title", content: "Chalkline — Teach live, together" },
-      { property: "og:description", content: "A virtual classroom with live video, shared whiteboard, chat, polls and quizzes." },
+      { name: "description", content: "Live virtual classrooms with HD video, shared whiteboard, chat and session recording." },
     ],
   }),
   component: Landing,
 });
 
 const features = [
-  { icon: Video, t: "HD video & screen share", d: "Grid and speaker layouts, pinning, active-speaker highlights." },
-  { icon: PenTool, t: "Live whiteboard", d: "Pens, shapes, text, pages and PNG export — drawn together." },
-  { icon: MessageSquare, t: "Class chat", d: "Persistent chat with emoji and unread badges." },
-  { icon: ListChecks, t: "Polls & quizzes", d: "Launch tasks mid-class and see results live." },
-  { icon: Hand, t: "Hand-raise queue", d: "Ordered queue the host can acknowledge." },
-  { icon: FileText, t: "Shared documents", d: "Present PDFs and images page by page." },
+  { icon: Radio, title: "Real-time HD classrooms", body: "Self-hosted WebRTC with adaptive quality, screen share and active speaker detection." },
+  { icon: PencilLine, title: "Shared whiteboard", body: "Multi-page canvas with pen, shapes and host-granted drawing permissions." },
+  { icon: MonitorUp, title: "Session recording", body: "One click records the class to MP4. Learners get the replay afterwards." },
+  { icon: ShieldCheck, title: "Roles and moderation", body: "Waiting rooms, mute-all, remove participant and room lock, enforced server-side." },
 ];
 
 function Landing() {
-  const { user } = useDemo();
-  const nav = useNavigate();
-  const [code, setCode] = useState("");
-  const [err, setErr] = useState("");
-  const { classes } = useDemo();
-  const join = (e: React.FormEvent) => {
-    e.preventDefault();
-    const c = classes.find((x) => x.code === code.trim().toLowerCase());
-    if (!c) return setErr("No class found with that code. Try lin-alg-101.");
-    nav({ to: "/lobby/$id", params: { id: c.id } });
-  };
   return (
-    <div className="min-h-screen chalk-grid">
-      <header className="mx-auto flex h-16 max-w-6xl items-center px-4">
+    <div className="min-h-screen">
+      <header className="mx-auto flex h-20 max-w-6xl items-center px-4">
         <Logo />
-        <div className="ml-auto flex gap-2">
-          {user ? <Button asChild><Link to="/dashboard">Dashboard</Link></Button> : (
-            <>
-              <Button variant="ghost" asChild><Link to="/login">Sign in</Link></Button>
-              <Button asChild><Link to="/register">Create account</Link></Button>
-            </>
-          )}
+        <div className="ml-auto flex items-center gap-2">
+          <Button variant="ghost" asChild>
+            <Link to="/login">Sign in</Link>
+          </Button>
+          <Button asChild>
+            <Link to="/register">Get started</Link>
+          </Button>
         </div>
       </header>
-      <main className="mx-auto max-w-6xl px-4 pb-20">
-        <section className="grid items-center gap-10 py-16 lg:grid-cols-2">
-          <div>
-            <p className="mb-4 inline-block rounded-full border px-3 py-1 text-xs font-semibold uppercase tracking-widest text-primary">Virtual classroom</p>
-            <h1 className="text-5xl font-extrabold leading-[1.05] tracking-tight sm:text-6xl">Teach live.<br /><span className="text-primary">Draw together.</span></h1>
-            <p className="mt-6 max-w-md text-lg text-muted-foreground">Chalkline brings video, a shared whiteboard, chat and in-class quizzes into one room your students can join from any browser.</p>
-            <form onSubmit={join} className="mt-8 flex max-w-md flex-col gap-2 sm:flex-row" noValidate>
-              <label htmlFor="code" className="sr-only">Join code</label>
-              <Input id="code" placeholder="Enter a join code, e.g. lin-alg-101" value={code} onChange={(e) => { setCode(e.target.value); setErr(""); }} aria-invalid={!!err} aria-describedby="code-err" className="h-11" />
-              <Button type="submit" size="lg" className="h-11" disabled={!code.trim()}>Join class</Button>
-            </form>
-            <p id="code-err" role="alert" className="mt-2 text-sm text-destructive">{err}</p>
+
+      <section className="chalk-grid border-y border-border/60">
+        <div className="mx-auto max-w-6xl px-4 py-24 text-center">
+          <p className="inline-flex items-center gap-2 rounded-full border border-border/70 bg-background/70 px-3 py-1 text-xs font-semibold text-muted-foreground">
+            <span className="size-1.5 rounded-full bg-success" /> Self-hosted · no per-minute fees
+          </p>
+          <h1 className="mx-auto mt-6 max-w-3xl text-balance text-5xl font-extrabold leading-[1.05] tracking-tight sm:text-6xl">
+            Teach live, together.
+          </h1>
+          <p className="mx-auto mt-5 max-w-2xl text-pretty text-lg text-muted-foreground">
+            Chalkline is a complete virtual classroom: HD video, shared whiteboard, in-room tasks and
+            recorded replays. Run it on your own server and keep every session.
+          </p>
+          <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
+            <Button size="lg" asChild>
+              <Link to="/register">
+                Start a class <ArrowRight className="ml-2 size-4" />
+              </Link>
+            </Button>
+            <Button size="lg" variant="outline" asChild>
+              <Link to="/join">Join with a code</Link>
+            </Button>
           </div>
-          <div className="relative rounded-2xl border bg-card p-3 shadow-2xl">
-            <div className="grid grid-cols-2 gap-2">
-              {["Dr. Kwame Asante", "Efua Owusu", "Kofi Boateng", "Abena Darko"].map((n, i) => (
-                <div key={n} className={`relative aspect-video rounded-lg bg-tile ${i === 0 ? "speaking" : ""}`}>
-                  <span className="absolute inset-0 m-auto grid size-12 place-items-center rounded-full bg-secondary font-bold">{n.replace("Dr. ", "").split(" ").map((p) => p[0]).join("")}</span>
-                  <span className="absolute bottom-1.5 left-2 text-xs font-medium">{n}</span>
-                </div>
-              ))}
+        </div>
+      </section>
+
+      <section className="mx-auto max-w-6xl px-4 py-20">
+        <div className="grid gap-5 sm:grid-cols-2">
+          {features.map((f) => (
+            <div key={f.title} className="rounded-2xl border border-border/60 bg-card p-6">
+              <span className="grid size-10 place-items-center rounded-xl bg-primary/10 text-primary">
+                <f.icon className="size-5" />
+              </span>
+              <h2 className="mt-4 text-lg font-semibold">{f.title}</h2>
+              <p className="mt-1.5 text-sm text-muted-foreground">{f.body}</p>
             </div>
-          </div>
-        </section>
-        <section aria-labelledby="feat" className="py-10">
-          <h2 id="feat" className="mb-8 text-2xl font-bold">Everything a live class needs</h2>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {features.map(({ icon: I, t, d }) => (
-              <div key={t} className="rounded-xl border bg-card p-5">
-                <I className="mb-3 size-6 text-primary" />
-                <h3 className="font-semibold">{t}</h3>
-                <p className="mt-1 text-sm text-muted-foreground">{d}</p>
-              </div>
-            ))}
-          </div>
-        </section>
-      </main>
+          ))}
+        </div>
+      </section>
+
+      <footer className="border-t border-border/60">
+        <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 py-8 text-sm text-muted-foreground sm:flex-row sm:items-center">
+          <span>© {new Date().getFullYear()} Chalkline</span>
+          <span className="sm:ml-auto">Built on LiveKit · FastAPI · PostgreSQL</span>
+        </div>
+      </footer>
     </div>
   );
 }

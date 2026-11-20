@@ -4,60 +4,89 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { AuthCard } from "./login";
-import { demo, type Role } from "@/lib/demo";
+import { AuthShell } from "./login";
+import { signUp } from "@/lib/session";
 
 export const Route = createFileRoute("/register")({
-  head: () => ({ meta: [{ title: "Create account — Chalkline" }, { name: "description", content: "Create a Chalkline account to teach or attend live classes." }, { property: "og:title", content: "Create account — Chalkline" }, { property: "og:description", content: "Create a Chalkline account to teach or attend live classes." }] }),
+  head: () => ({ meta: [{ title: "Create account — Chalkline" }, { name: "description", content: "Create your Chalkline account." }] }),
   component: Register,
 });
 
 function Register() {
   const nav = useNavigate();
-  const [f, setF] = useState({ name: "", email: "", pw: "", role: "student" as Role });
-  const [touched, setTouched] = useState<Record<string, boolean>>({});
-  const errs = {
-    name: f.name.trim().length < 2 ? "Enter your full name." : "",
-    email: /^\S+@\S+\.\S+$/.test(f.email) ? "" : "Enter a valid email address.",
-    pw: f.pw.length >= 10 && /\d/.test(f.pw) ? "" : "At least 10 characters, including a number.",
-  };
-  const [formErr, setFormErr] = useState("");
-  const submit = (e: React.FormEvent) => {
+  const [form, setForm] = useState({ name: "", email: "", password: "", role: "student" as "student" | "instructor" });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const set = (k: keyof typeof form, v: string) => setForm((f) => ({ ...f, [k]: v }));
+
+  async function submit(e: React.FormEvent) {
     e.preventDefault();
-    setTouched({ name: true, email: true, pw: true });
-    if (Object.values(errs).some(Boolean)) return;
-    const r = demo.register(f.name.trim(), f.email.trim(), f.role);
-    if (typeof r === "string") return setFormErr(r);
-    toast.success("Account created");
-    nav({ to: "/dashboard" });
-  };
-  const field = (k: "name" | "email" | "pw", label: string, type = "text") => (
-    <div className="space-y-1.5">
-      <Label htmlFor={k}>{label}</Label>
-      <Input id={k} type={type} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} onBlur={() => setTouched({ ...touched, [k]: true })} aria-invalid={!!(touched[k] && errs[k])} aria-describedby={`${k}-e`} />
-      {touched[k] && errs[k] && <p id={`${k}-e`} className="text-xs text-destructive">{errs[k]}</p>}
-    </div>
-  );
+    if (form.password.length < 8) {
+      setError("Use at least 8 characters for your password.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await signUp({ ...form, email: form.email.trim(), name: form.name.trim() });
+      toast.success("Account created");
+      void nav({ to: "/dashboard" });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not create the account");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
-    <AuthCard title="Create your account">
-      <form onSubmit={submit} className="mt-6 space-y-4" noValidate>
-        {field("name", "Full name")}
-        {field("email", "Email", "email")}
-        {field("pw", "Password", "password")}
-        <fieldset>
-          <legend className="mb-1.5 text-sm font-medium">I am a…</legend>
+    <AuthShell title="Create your account" subtitle="Teach live or join classes from any browser.">
+      <form onSubmit={submit} className="mt-6 space-y-4">
+        <div className="space-y-2">
+          <Label htmlFor="name">Full name</Label>
+          <Input id="name" required value={form.name} onChange={(e) => set("name", e.target.value)} placeholder="Ama Mensah" />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="email">Email</Label>
+          <Input id="email" type="email" required autoComplete="email" value={form.email} onChange={(e) => set("email", e.target.value)} placeholder="you@school.edu" />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="password">Password</Label>
+          <Input id="password" type="password" required autoComplete="new-password" value={form.password} onChange={(e) => set("password", e.target.value)} placeholder="At least 8 characters" />
+        </div>
+        <fieldset className="space-y-2">
+          <legend className="text-sm font-medium">I am joining as</legend>
           <div className="grid grid-cols-2 gap-2">
-            {(["student", "instructor"] as Role[]).map((r) => (
-              <label key={r} className={`cursor-pointer rounded-lg border p-3 text-sm capitalize ${f.role === r ? "border-primary bg-secondary" : ""}`}>
-                <input type="radio" name="role" className="sr-only" checked={f.role === r} onChange={() => setF({ ...f, role: r })} />{r}
-              </label>
+            {(["student", "instructor"] as const).map((role) => (
+              <button
+                key={role}
+                type="button"
+                onClick={() => set("role", role)}
+                aria-pressed={form.role === role}
+                className={`rounded-lg border px-3 py-2 text-sm font-medium capitalize transition-colors ${
+                  form.role === role ? "border-primary bg-primary/10 text-foreground" : "border-border text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {role}
+              </button>
             ))}
           </div>
         </fieldset>
-        {formErr && <p role="alert" className="text-sm text-destructive">{formErr}</p>}
-        <Button type="submit" className="w-full">Create account</Button>
+        {error && (
+          <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+            {error}
+          </p>
+        )}
+        <Button type="submit" className="w-full" disabled={busy}>
+          {busy ? "Creating…" : "Create account"}
+        </Button>
       </form>
-      <p className="mt-6 text-center text-sm text-muted-foreground">Already have an account? <Link to="/login" className="font-semibold text-primary">Sign in</Link></p>
-    </AuthCard>
+      <p className="mt-6 text-center text-sm text-muted-foreground">
+        Already registered?{" "}
+        <Link to="/login" className="font-semibold text-foreground underline underline-offset-4">
+          Sign in
+        </Link>
+      </p>
+    </AuthShell>
   );
 }

@@ -1,0 +1,14 @@
+log_level: info
+api_key: APIkey
+api_secret: secret
+ws_url: ws://livekit:7880
+redis:
+  address: redis:6379
+health_port: 7889
+prometheus_port: 0
+insecure: true
+cpu_cost:
+  room_composite_cpu_cost: 0.5
+  web_cpu_cost: 0.5
+  track_composite_cpu_cost: 0.5
+  track_cpu_cost: 0.25

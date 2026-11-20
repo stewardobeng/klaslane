@@ -1,61 +1,235 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowLeft, FileText, Download, Users } from "lucide-react";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { AppShell, RequireUser } from "@/components/app/AppShell";
-import { fmtDate, fmtTime, useDemo } from "@/lib/demo";
+import { CalendarClock, Clock, Copy, Lock, Radio, UserCheck, UserX, Users, Video } from "lucide-react";
+import { AppShell, RequireUser, StatusPill } from "@/components/app/AppShell";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { api, formatBytes, formatWhen, type Klass, type Participant, type Recording } from "@/lib/api";
 
 export const Route = createFileRoute("/classes/$id")({
-  head: () => ({ meta: [{ title: "Class history — Chalkline" }, { name: "description", content: "Chat transcript, shared files and task results from a past class." }, { property: "og:title", content: "Class history — Chalkline" }, { property: "og:description", content: "Chat transcript, shared files and task results from a past class." }] }),
-  component: () => <RequireUser><AppShell><History /></AppShell></RequireUser>,
+  head: () => ({ meta: [{ title: "Class — Chalkline" }] }),
+  component: () => (
+    <RequireUser>
+      <AppShell>
+        <ClassDetail />
+      </AppShell>
+    </RequireUser>
+  ),
 });
 
-function History() {
+function ClassDetail() {
   const { id } = Route.useParams();
-  const c = useDemo().classes.find((x) => x.id === id);
-  if (!c) return <p className="py-20 text-center text-muted-foreground">This class doesn't exist.</p>;
+  const nav = useNavigate();
+  const [klass, setKlass] = useState<Klass | null>(null);
+  const [people, setPeople] = useState<Participant[]>([]);
+  const [recordings, setRecordings] = useState<Recording[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const [k, p, r] = await Promise.all([api.klass(id), api.participants(id), api.recordings(id)]);
+      setKlass(k);
+      setPeople(p);
+      setRecordings(r);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load the class");
+    }
+  }, [id]);
+
+  useEffect(() => {
+    void load();
+    const t = window.setInterval(load, 15000);
+    return () => window.clearInterval(t);
+  }, [load]);
+
+  async function invite() {
+    try {
+      const res = await api.invite(id);
+      await navigator.clipboard.writeText(res.join_url);
+      toast.success("Invite link copied", { description: "Share it with your students." });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not create an invite");
+    }
+  }
+
+  async function moderate(participantId: string, action: "admit" | "deny" | "remove" | "draw") {
+    try {
+      await api.moderate(id, participantId, action);
+      toast.success(`Participant ${action === "draw" ? "permission updated" : action + "ed"}`);
+      void load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Action failed");
+    }
+  }
+
+  async function lock(locked: boolean) {
+    try {
+      await api.lock(id, locked);
+      toast.success(locked ? "Room locked" : "Room unlocked");
+      void load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not change the lock");
+    }
+  }
+
+  async function endClass() {
+    if (!confirm("End the session for everyone?")) return;
+    try {
+      await api.end(id);
+      toast.success("Class ended");
+      void load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not end the class");
+    }
+  }
+
+  if (error) return <p className="rounded-lg bg-destructive/10 px-4 py-3 text-sm text-destructive">{error}</p>;
+  if (!klass) return <Skeleton className="h-64 rounded-2xl" />;
+
+  const waiting = people.filter((p) => p.status === "waiting");
+  const admitted = people.filter((p) => p.status === "admitted");
+
   return (
-    <>
-      <Link to="/dashboard" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" />Back</Link>
-      <h1 className="mt-3 text-3xl font-extrabold tracking-tight">{c.title}</h1>
-      <p className="mt-1 text-muted-foreground">{fmtDate(c.start)} · {c.durationMin} min · <Users className="inline size-4" /> {c.attendees.length} attended</p>
-      <div className="mt-8 grid gap-6 lg:grid-cols-5">
-        <section className="rounded-xl border bg-card lg:col-span-3">
-          <h2 className="border-b p-4 font-bold">Chat transcript</h2>
-          {c.chat.length === 0 ? <p className="p-8 text-center text-sm text-muted-foreground">No messages were sent.</p> :
-            <ol className="max-h-[480px] space-y-4 overflow-auto p-4">{c.chat.map((m) => <li key={m.id}><div className="text-sm"><span className="font-semibold">{m.name}</span> <span className="text-xs text-muted-foreground">{fmtTime(m.at)}</span></div><p className="text-sm">{m.text}</p></li>)}</ol>}
-        </section>
-        <div className="space-y-6 lg:col-span-2">
-          <section className="rounded-xl border bg-card">
-            <h2 className="border-b p-4 font-bold">Shared files</h2>
-            {c.files.length === 0 ? <p className="p-6 text-center text-sm text-muted-foreground">No files shared.</p> :
-              <ul>{c.files.map((f) => <li key={f.name} className="flex items-center gap-3 border-b p-4 last:border-0"><FileText className="size-5 text-primary" /><div className="flex-1"><div className="text-sm font-medium">{f.name}</div><div className="text-xs text-muted-foreground">{f.size}</div></div><button aria-label={`Download ${f.name}`} onClick={() => toast.info("Downloads work once the backend is connected.")} className="rounded p-1.5 hover:bg-secondary"><Download className="size-4" /></button></li>)}</ul>}
-          </section>
-          <section className="rounded-xl border bg-card">
-            <h2 className="border-b p-4 font-bold">Task results</h2>
-            {c.tasks.length === 0 ? <p className="p-6 text-center text-sm text-muted-foreground">No tasks were launched.</p> :
-              <div className="space-y-5 p-4">{c.tasks.map((t) => <TaskResult key={t.id} t={t} />)}</div>}
-          </section>
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start gap-3">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{klass.subject}</p>
+          <h1 className="mt-1 text-3xl font-bold tracking-tight">{klass.title}</h1>
+          <div className="mt-2 flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+            <StatusPill status={klass.status} />
+            <span className="inline-flex items-center gap-1.5">
+              <CalendarClock className="size-4" /> {formatWhen(klass.start_at)}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <Clock className="size-4" /> {klass.duration_min} min
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <Users className="size-4" /> {admitted.length} in class
+            </span>
+          </div>
+        </div>
+        <div className="ml-auto flex flex-wrap gap-2">
+          <Button variant="outline" onClick={invite}>
+            <Copy className="mr-2 size-4" /> Invite link
+          </Button>
+          {klass.status !== "ended" && (
+            <Button onClick={() => nav({ to: "/room/$id", params: { id } })}>
+              <Video className="mr-2 size-4" /> {klass.status === "live" ? "Rejoin room" : "Start class"}
+            </Button>
+          )}
         </div>
       </div>
-    </>
-  );
-}
 
-export function TaskResult({ t }: { t: import("@/lib/demo").Task }) {
-  const total = t.votes.reduce((a, b) => a + b, 0) || 1;
-  return (
-    <div>
-      <p className="text-xs font-semibold uppercase tracking-wider text-primary">{t.kind === "file" ? "File submission" : t.kind}</p>
-      <p className="font-medium">{t.title}</p>
-      {t.kind === "file" ? (
-        <ul className="mt-2 space-y-1 text-sm">{(t.submissions ?? []).length === 0 ? <li className="text-muted-foreground">No submissions yet.</li> : t.submissions!.map((s) => <li key={s.file} className="flex justify-between"><span>{s.name}</span><span className="text-muted-foreground">{s.file}</span></li>)}</ul>
-      ) : (
-        <ul className="mt-2 space-y-1.5">{t.options.map((o, i) => (
-          <li key={o} className="text-sm">
-            <div className="flex justify-between"><span>{o}{t.correct === i && <span className="ml-1.5 text-success">✓ correct</span>}</span><span className="text-muted-foreground">{t.votes[i] ?? 0} · {Math.round(((t.votes[i] ?? 0) / total) * 100)}%</span></div>
-            <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-secondary"><div className={`h-full ${t.correct === i ? "bg-success" : "bg-primary"}`} style={{ width: `${((t.votes[i] ?? 0) / total) * 100}%` }} /></div>
-          </li>))}</ul>
-      )}
+      <div className="grid gap-5 lg:grid-cols-3">
+        <section className="rounded-2xl border border-border/60 bg-card p-5 lg:col-span-2">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">About this class</h2>
+          <p className="mt-2 text-sm leading-relaxed">{klass.description || "No description provided."}</p>
+          <dl className="mt-5 grid gap-4 sm:grid-cols-3">
+            <div>
+              <dt className="text-xs uppercase tracking-wide text-muted-foreground">Join code</dt>
+              <dd className="mt-1 font-mono text-sm font-semibold">{klass.join_code}</dd>
+            </div>
+            <div>
+              <dt className="text-xs uppercase tracking-wide text-muted-foreground">Waiting room</dt>
+              <dd className="mt-1 text-sm font-semibold">{klass.waiting_room ? "On" : "Off"}</dd>
+            </div>
+            <div>
+              <dt className="text-xs uppercase tracking-wide text-muted-foreground">Recording</dt>
+              <dd className="mt-1 text-sm font-semibold">{klass.recording_enabled ? "Recording" : "Not recording"}</dd>
+            </div>
+          </dl>
+          {klass.status !== "ended" && (
+            <div className="mt-6 flex flex-wrap gap-2 border-t border-border/60 pt-4">
+              <Button size="sm" variant="outline" onClick={() => lock(!klass.room_locked)}>
+                <Lock className="mr-2 size-3.5" /> {klass.room_locked ? "Unlock room" : "Lock room"}
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => api.muteAll(id).then(() => toast.success("Everyone muted")).catch((e) => toast.error(e.message))}>
+                Mute all
+              </Button>
+              <Button size="sm" variant="destructive" onClick={endClass}>
+                End for everyone
+              </Button>
+            </div>
+          )}
+        </section>
+
+        <section className="rounded-2xl border border-border/60 bg-card p-5">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Recordings</h2>
+          {recordings.length === 0 && <p className="mt-3 text-sm text-muted-foreground">No recordings yet. Start one from inside the room.</p>}
+          <ul className="mt-3 space-y-2">
+            {recordings.map((r) => (
+              <li key={r.id} className="flex items-center justify-between gap-2 rounded-lg border border-border/50 px-3 py-2 text-sm">
+                <div>
+                  <p className="font-medium capitalize">{r.status}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {formatWhen(r.started_at)} · {formatBytes(r.size_bytes)}
+                    {r.duration_sec ? ` · ${Math.round(r.duration_sec / 60)} min` : ""}
+                  </p>
+                </div>
+                {r.status === "completed" && (
+                  <a className="text-xs font-semibold underline underline-offset-4" href={`/api/v1/recordings/${r.id}/file`} target="_blank" rel="noreferrer">
+                    Download
+                  </a>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      </div>
+
+      <div className="grid gap-5 lg:grid-cols-2">
+        <section className="rounded-2xl border border-border/60 bg-card p-5">
+          <h2 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+            <Radio className="size-4" /> Waiting room
+            {waiting.length > 0 && <span className="rounded-full bg-warning/20 px-2 py-0.5 text-xs text-warning">{waiting.length}</span>}
+          </h2>
+          {waiting.length === 0 && <p className="mt-3 text-sm text-muted-foreground">Nobody is waiting.</p>}
+          <ul className="mt-3 space-y-2">
+            {waiting.map((p) => (
+              <li key={p.id} className="flex items-center gap-2 rounded-lg border border-border/50 px-3 py-2">
+                <span className="text-sm font-medium">{p.display_name}</span>
+                <div className="ml-auto flex gap-1">
+                  <Button size="sm" variant="ghost" onClick={() => moderate(p.id, "admit")}>
+                    <UserCheck className="mr-1 size-3.5" /> Admit
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => moderate(p.id, "deny")}>
+                    <UserX className="mr-1 size-3.5" /> Deny
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section className="rounded-2xl border border-border/60 bg-card p-5">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">In the room</h2>
+          {admitted.length === 0 && <p className="mt-3 text-sm text-muted-foreground">No one has joined yet.</p>}
+          <ul className="mt-3 space-y-2">
+            {admitted.map((p) => (
+              <li key={p.id} className="flex items-center gap-2 rounded-lg border border-border/50 px-3 py-2">
+                <span className="text-sm font-medium">{p.display_name}</span>
+                <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-semibold uppercase text-muted-foreground">{p.role}</span>
+                <div className="ml-auto flex gap-1">
+                  <Button size="sm" variant="ghost" onClick={() => moderate(p.id, "draw")}>
+                    {p.can_draw ? "Revoke draw" : "Allow draw"}
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => moderate(p.id, "remove")}>
+                    Remove
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      </div>
+
+      <p className="text-sm text-muted-foreground">
+        Need the student view?{" "}
+        <Link to="/lobby/$id" params={{ id }} className="font-semibold text-foreground underline underline-offset-4">
+          Open the pre-join lobby
+        </Link>
+      </p>
     </div>
   );
 }

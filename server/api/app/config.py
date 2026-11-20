@@ -1,0 +1,43 @@
+"""Application settings loaded from environment."""
+from __future__ import annotations
+
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings
+
+
+class Settings(BaseSettings):
+    database_url: str = "postgresql+psycopg://gradroom:gradroom@db:5432/gradroom"
+    jwt_secret: str = "change-me"
+    jwt_algorithm: str = "HS256"
+    access_token_minutes: int = 20
+    refresh_token_days: int = 14
+
+    livekit_url: str = "http://livekit:7880"
+    livekit_public_url: str = "wss://gradroom.steprotech.com"
+    livekit_api_key: str = ""
+    livekit_api_secret: str = ""
+
+    egress_out_dir: str = "/out"
+    recordings_dir: str = "/recordings"
+    uploads_dir: str = "/uploads"
+    upload_max_mb: int = 25
+    recording_max_minutes: int = 120
+
+    public_origin: str = "https://gradroom.steprotech.com"
+    cookie_secure: bool = True
+    admin_email: str = "admin@gradroom.local"
+    admin_password: str = ""
+    seed_demo: bool = False
+
+    class Config:
+        env_file = ".env"
+        extra = "ignore"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()

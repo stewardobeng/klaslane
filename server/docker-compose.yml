@@ -1,0 +1,86 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: gradroom
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: gradroom
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gradroom -d gradroom"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    mem_limit: 512m
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    mem_limit: 128m
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+
+  livekit:
+    image: livekit/livekit-server:v1.9.1
+    restart: unless-stopped
+    command: ["--config", "/etc/livekit.yaml"]
+    volumes:
+      - ./livekit/livekit.yaml:/etc/livekit.yaml:ro
+    ports:
+      - "127.0.0.1:7880:7880"
+      - "7881:7881"
+      - "7882:7882/udp"
+    depends_on:
+      redis: { condition: service_started }
+    mem_limit: 768m
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+
+  egress:
+    image: livekit/egress:v1.9.0
+    restart: unless-stopped
+    cap_add: ["SYS_ADMIN"]
+    environment:
+      EGRESS_CONFIG_FILE: /etc/egress.yaml
+    volumes:
+      - ./egress/egress.yaml:/etc/egress.yaml:ro
+      - ./data/recordings:/out
+    shm_size: "1gb"
+    depends_on:
+      redis: { condition: service_started }
+      livekit: { condition: service_started }
+    mem_limit: 2g
+    cpus: "1.2"
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+
+  api:
+    build: ./api
+    image: gradroom-api:1.0.0
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg://gradroom:${POSTGRES_PASSWORD}@db:5432/gradroom
+      JWT_SECRET: ${JWT_SECRET}
+      LIVEKIT_URL: http://livekit:7880
+      LIVEKIT_PUBLIC_URL: ${LIVEKIT_PUBLIC_URL}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      EGRESS_OUT_DIR: /out
+      RECORDINGS_DIR: /recordings/videos
+      UPLOADS_DIR: /uploads
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN}
+      COOKIE_SECURE: ${COOKIE_SECURE}
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      SEED_DEMO: ${SEED_DEMO}
+    volumes:
+      - ./data/recordings:/recordings
+      - ./data/uploads:/uploads
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      db: { condition: service_healthy }
+      livekit: { condition: service_started }
+    mem_limit: 768m
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }

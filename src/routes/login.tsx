@@ -5,19 +5,25 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Logo } from "@/components/app/AppShell";
-import { demo, users } from "@/lib/demo";
+import { signIn } from "@/lib/session";
 
 export const Route = createFileRoute("/login")({
-  head: () => ({ meta: [{ title: "Sign in — Chalkline" }, { name: "description", content: "Sign in to your Chalkline classroom." }, { property: "og:title", content: "Sign in — Chalkline" }, { property: "og:description", content: "Sign in to your Chalkline classroom." }] }),
+  head: () => ({
+    meta: [
+      { title: "Sign in — Chalkline" },
+      { name: "description", content: "Sign in to your Chalkline live classroom." },
+    ],
+  }),
   component: Login,
 });
 
-export function AuthCard({ title, children }: { title: string; children: React.ReactNode }) {
+export function AuthShell({ title, subtitle, children }: { title: string; subtitle: string; children: React.ReactNode }) {
   return (
-    <div className="grid min-h-screen place-items-center chalk-grid p-4">
-      <div className="w-full max-w-md rounded-2xl border bg-card p-8 shadow-2xl">
+    <div className="chalk-grid grid min-h-screen place-items-center p-4">
+      <div className="w-full max-w-md rounded-2xl border border-border/60 bg-card p-8 shadow-2xl">
         <Logo />
-        <h1 className="mt-6 text-2xl font-bold">{title}</h1>
+        <h1 className="mt-6 text-2xl font-bold tracking-tight">{title}</h1>
+        <p className="mt-1 text-sm text-muted-foreground">{subtitle}</p>
         {children}
       </div>
     </div>
@@ -27,38 +33,51 @@ export function AuthCard({ title, children }: { title: string; children: React.R
 function Login() {
   const nav = useNavigate();
   const [email, setEmail] = useState("");
-  const [pw, setPw] = useState("");
-  const [err, setErr] = useState("");
+  const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
-  const submit = (e: React.FormEvent) => {
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!email || !pw) return setErr("Enter your email and password.");
     setBusy(true);
-    setTimeout(() => {
-      const r = demo.login(email, pw);
+    setError(null);
+    try {
+      await signIn(email.trim(), password);
+      toast.success("Welcome back");
+      void nav({ to: "/dashboard" });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not sign in");
+    } finally {
       setBusy(false);
-      if (typeof r === "string") return setErr(r);
-      toast.success(`Welcome back, ${r.name.replace("Dr. ", "").split(" ")[0]}`);
-      nav({ to: r.role === "admin" ? "/admin" : "/dashboard" });
-    }, 400);
-  };
+    }
+  }
+
   return (
-    <AuthCard title="Sign in">
-      <form onSubmit={submit} className="mt-6 space-y-4" noValidate>
-        <div className="space-y-1.5"><Label htmlFor="email">Email</Label><Input id="email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} /></div>
-        <div className="space-y-1.5"><Label htmlFor="pw">Password</Label><Input id="pw" type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} /></div>
-        {err && <p role="alert" className="text-sm text-destructive">{err}</p>}
-        <Button type="submit" className="w-full" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</Button>
-      </form>
-      <div className="mt-6 rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
-        <p className="mb-2 font-semibold text-foreground">Demo accounts (password: Password123!)</p>
-        <div className="flex flex-wrap gap-1.5">
-          {users.slice(0, 3).map((u) => (
-            <button key={u.id} type="button" className="rounded-md bg-secondary px-2 py-1 capitalize text-secondary-foreground hover:bg-muted" onClick={() => { setEmail(u.email); setPw("Password123!"); setErr(""); }}>{u.role}</button>
-          ))}
+    <AuthShell title="Welcome back" subtitle="Sign in to host or join your classes.">
+      <form onSubmit={submit} className="mt-6 space-y-4">
+        <div className="space-y-2">
+          <Label htmlFor="email">Email</Label>
+          <Input id="email" type="email" required autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@school.edu" />
         </div>
-      </div>
-      <p className="mt-6 text-center text-sm text-muted-foreground">New here? <Link to="/register" className="font-semibold text-primary">Create an account</Link></p>
-    </AuthCard>
+        <div className="space-y-2">
+          <Label htmlFor="password">Password</Label>
+          <Input id="password" type="password" required autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" />
+        </div>
+        {error && (
+          <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+            {error}
+          </p>
+        )}
+        <Button type="submit" className="w-full" disabled={busy}>
+          {busy ? "Signing in…" : "Sign in"}
+        </Button>
+      </form>
+      <p className="mt-6 text-center text-sm text-muted-foreground">
+        New here?{" "}
+        <Link to="/register" className="font-semibold text-foreground underline underline-offset-4">
+          Create an account
+        </Link>
+      </p>
+    </AuthShell>
   );
 }
