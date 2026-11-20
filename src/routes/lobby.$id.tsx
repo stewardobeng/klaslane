@@ -50,7 +50,9 @@ function Lobby() {
         }
         streamRef.current = stream;
         if (videoRef.current) videoRef.current.srcObject = stream;
-        setDevices((await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput"));
+        setDevices(
+          (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput"),
+        );
       } catch {
         setCamOn(false);
         setMicOn(false);
@@ -96,31 +98,54 @@ function Lobby() {
     <div className="min-h-screen bg-background">
       <div className="mx-auto grid max-w-5xl gap-8 px-4 py-12 lg:grid-cols-[1.2fr_1fr]">
         <div className="relative overflow-hidden rounded-2xl border border-border/60 bg-black/90">
-          <video ref={videoRef} autoPlay playsInline muted className="aspect-video w-full object-cover" />
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            muted
+            className="aspect-video w-full object-cover"
+          />
           {!camOn && (
             <div className="absolute inset-0 grid place-items-center bg-secondary/70 text-sm text-muted-foreground">
               Camera is off
             </div>
           )}
           <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 gap-2">
-            <Button size="icon" variant={micOn ? "secondary" : "destructive"} onClick={toggleMic} aria-label="Toggle microphone">
+            <Button
+              size="icon"
+              variant={micOn ? "secondary" : "destructive"}
+              onClick={toggleMic}
+              aria-label="Toggle microphone"
+            >
               {micOn ? <Mic className="size-4" /> : <MicOff className="size-4" />}
             </Button>
-            <Button size="icon" variant={camOn ? "secondary" : "destructive"} onClick={toggleCam} aria-label="Toggle camera">
+            <Button
+              size="icon"
+              variant={camOn ? "secondary" : "destructive"}
+              onClick={toggleCam}
+              aria-label="Toggle camera"
+            >
               {camOn ? <Video className="size-4" /> : <VideoOff className="size-4" />}
             </Button>
           </div>
         </div>
 
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{klass?.subject ?? "Class"}</p>
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            {klass?.subject ?? "Class"}
+          </p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight">{klass?.title ?? "Loading…"}</h1>
           <p className="mt-2 text-sm text-muted-foreground">{klass?.description}</p>
 
           <div className="mt-6 space-y-4">
             <div className="space-y-2">
               <Label htmlFor="display">Display name</Label>
-              <Input id="display" value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" />
+              <Input
+                id="display"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Your name"
+              />
             </div>
             {devices.length > 1 && (
               <div className="space-y-2">
@@ -131,7 +156,9 @@ function Lobby() {
                   onChange={async (e) => {
                     const deviceId = e.target.value;
                     streamRef.current?.getVideoTracks().forEach((t) => t.stop());
-                    const stream = await navigator.mediaDevices.getUserMedia({ video: { deviceId } });
+                    const stream = await navigator.mediaDevices.getUserMedia({
+                      video: { deviceId },
+                    });
                     if (videoRef.current) videoRef.current.srcObject = stream;
                   }}
                 >
@@ -143,8 +170,16 @@ function Lobby() {
                 </select>
               </div>
             )}
-            {klass?.waiting_room && <p className="rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground">The host admits people from the waiting room.</p>}
-            {error && <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
+            {klass?.waiting_room && (
+              <p className="rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground">
+                The host admits people from the waiting room.
+              </p>
+            )}
+            {error && (
+              <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                {error}
+              </p>
+            )}
             <Button className="w-full" size="lg" onClick={enter} disabled={busy}>
               {busy ? "Joining…" : "Join now"}
             </Button>

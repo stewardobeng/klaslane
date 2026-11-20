@@ -29,7 +29,15 @@ import {
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { api, type ChatMessage, type Klass, type JoinResult, type Recording, type Stroke, type Task } from "@/lib/api";
+import {
+  api,
+  type ChatMessage,
+  type Klass,
+  type JoinResult,
+  type Recording,
+  type Stroke,
+  type Task,
+} from "@/lib/api";
 import { clearRoomSession, loadRoomSession, useSession } from "@/lib/session";
 import { RoomSocket, type HandEntry, type RealtimeEvent } from "@/lib/realtime";
 
@@ -59,9 +67,11 @@ function snapshot(room: Room): Tile[] {
     p.trackPublications.forEach((pub: LocalTrackPublication | RemoteTrackPublication) => {
       const track = pub.track ?? undefined;
       if (!track) return;
-      if (track.kind === Track.Kind.Video && pub.source === Track.Source.ScreenShare) screen = track as VideoTrack;
+      if (track.kind === Track.Kind.Video && pub.source === Track.Source.ScreenShare)
+        screen = track as VideoTrack;
       else if (track.kind === Track.Kind.Video) video = track as VideoTrack;
-      else if (track.kind === Track.Kind.Audio && pub.source === Track.Source.Microphone) audio = track;
+      else if (track.kind === Track.Kind.Audio && pub.source === Track.Source.Microphone)
+        audio = track;
     });
     tiles.push({
       identity: p.identity,
@@ -90,7 +100,9 @@ function VideoSurface({ track, muted }: { track?: VideoTrack; muted?: boolean })
       track.detach(el);
     };
   }, [track]);
-  return <video ref={ref} autoPlay playsInline muted={muted} className="h-full w-full object-cover" />;
+  return (
+    <video ref={ref} autoPlay playsInline muted={muted} className="h-full w-full object-cover" />
+  );
 }
 
 function AudioSurface({ track }: { track?: Track }) {
@@ -116,7 +128,9 @@ function RoomPage() {
   const [join, setJoin] = useState<JoinResult | null>(null);
   const [klass, setKlass] = useState<Klass | null>(null);
   const [tiles, setTiles] = useState<Tile[]>([]);
-  const [status, setStatus] = useState<"connecting" | "connected" | "waiting" | "denied" | "lost">("connecting");
+  const [status, setStatus] = useState<"connecting" | "connected" | "waiting" | "denied" | "lost">(
+    "connecting",
+  );
   const [panel, setPanel] = useState<"chat" | "people" | "none">("chat");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
@@ -140,8 +154,12 @@ function RoomPage() {
     }
     setJoin(saved);
     setCanDraw(saved.can_draw);
-    api.klass(id).then(setKlass).catch(() => undefined);
-    if (saved.status !== "admitted" || !saved.livekit_token || !saved.livekit_url) setStatus("waiting");
+    api
+      .klass(id)
+      .then(setKlass)
+      .catch(() => undefined);
+    if (saved.status !== "admitted" || !saved.livekit_token || !saved.livekit_url)
+      setStatus("waiting");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
@@ -211,9 +229,20 @@ function RoomPage() {
     });
     socketRef.current = socket;
     socket.connect();
-    api.chat(id).then(setMessages).catch(() => undefined);
-    api.tasks(id, ptoken).then(setTasks).catch(() => undefined);
-    api.recordings(id).then((rows) => setRecording(rows.find((r) => r.status === "active" || r.status === "starting") ?? null)).catch(() => undefined);
+    api
+      .chat(id)
+      .then(setMessages)
+      .catch(() => undefined);
+    api
+      .tasks(id, ptoken)
+      .then(setTasks)
+      .catch(() => undefined);
+    api
+      .recordings(id)
+      .then((rows) =>
+        setRecording(rows.find((r) => r.status === "active" || r.status === "starting") ?? null),
+      )
+      .catch(() => undefined);
     return () => {
       socket.close();
       socketRef.current = null;
@@ -232,7 +261,10 @@ function RoomPage() {
       case "reaction": {
         const entry = { id: Date.now() + Math.random(), emoji: e.emoji, name: e.display_name };
         setReactions((prev) => [...prev, entry]);
-        window.setTimeout(() => setReactions((prev) => prev.filter((r) => r.id !== entry.id)), 4000);
+        window.setTimeout(
+          () => setReactions((prev) => prev.filter((r) => r.id !== entry.id)),
+          4000,
+        );
         break;
       }
       case "admit":
@@ -259,12 +291,21 @@ function RoomPage() {
         toast.message("New task from the host");
         break;
       case "task_results":
-        setTasks((prev) => prev.map((t) => (t.id === e.task_id ? { ...t, options: t.options } : t)));
+        setTasks((prev) =>
+          prev.map((t) => (t.id === e.task_id ? { ...t, options: t.options } : t)),
+        );
         break;
       case "recording":
         if (e.event === "started") toast.message("Recording started");
         if (e.event === "ready") toast.success("Recording is ready to download");
-        api.recordings(id).then((rows) => setRecording(rows.find((r) => r.status === "active" || r.status === "starting") ?? null)).catch(() => undefined);
+        api
+          .recordings(id)
+          .then((rows) =>
+            setRecording(
+              rows.find((r) => r.status === "active" || r.status === "starting") ?? null,
+            ),
+          )
+          .catch(() => undefined);
         break;
       case "ended":
         toast.message("The host ended the class");
@@ -353,7 +394,9 @@ function RoomPage() {
             <Circle className="size-6 animate-pulse text-primary" />
           </div>
           <h1 className="mt-5 text-2xl font-bold">You are in the waiting room</h1>
-          <p className="mt-2 text-muted-foreground">The host will admit you shortly. Keep this tab open.</p>
+          <p className="mt-2 text-muted-foreground">
+            The host will admit you shortly. Keep this tab open.
+          </p>
           <Button variant="outline" className="mt-6" onClick={() => nav({ to: "/dashboard" })}>
             Leave
           </Button>
@@ -380,17 +423,36 @@ function RoomPage() {
         )}
         <div className="ml-auto flex items-center gap-1.5">
           {isHost && (
-            <Button size="sm" variant={recording ? "destructive" : "secondary"} onClick={toggleRecording}>
+            <Button
+              size="sm"
+              variant={recording ? "destructive" : "secondary"}
+              onClick={toggleRecording}
+            >
               <Circle className="mr-1.5 size-3.5" /> {recording ? "Stop rec" : "Record"}
             </Button>
           )}
-          <Button size="icon" variant="ghost" aria-label="Whiteboard" onClick={() => setWhiteboard((v) => !v)}>
+          <Button
+            size="icon"
+            variant="ghost"
+            aria-label="Whiteboard"
+            onClick={() => setWhiteboard((v) => !v)}
+          >
             <Pencil className="size-4" />
           </Button>
-          <Button size="icon" variant="ghost" aria-label="People" onClick={() => setPanel((p) => (p === "people" ? "none" : "people"))}>
+          <Button
+            size="icon"
+            variant="ghost"
+            aria-label="People"
+            onClick={() => setPanel((p) => (p === "people" ? "none" : "people"))}
+          >
             <Users className="size-4" />
           </Button>
-          <Button size="icon" variant="ghost" aria-label="Chat" onClick={() => setPanel((p) => (p === "chat" ? "none" : "chat"))}>
+          <Button
+            size="icon"
+            variant="ghost"
+            aria-label="Chat"
+            onClick={() => setPanel((p) => (p === "chat" ? "none" : "chat"))}
+          >
             <MessageSquare className="size-4" />
           </Button>
         </div>
@@ -404,7 +466,9 @@ function RoomPage() {
               <VideoSurface track={screenTile.screen} />
             </div>
           ) : (
-            <div className={`grid min-h-0 flex-1 gap-3 ${tiles.length <= 1 ? "grid-cols-1" : tiles.length <= 4 ? "grid-cols-2" : "grid-cols-3"}`}>
+            <div
+              className={`grid min-h-0 flex-1 gap-3 ${tiles.length <= 1 ? "grid-cols-1" : tiles.length <= 4 ? "grid-cols-2" : "grid-cols-3"}`}
+            >
               {tiles.map((t) => (
                 <div
                   key={t.identity}
@@ -421,7 +485,10 @@ function RoomPage() {
                   )}
                   {t.audio && <AudioSurface track={t.audio} />}
                   <div className="absolute inset-x-2 bottom-2 flex items-center gap-2 rounded-lg bg-black/50 px-2 py-1 text-xs backdrop-blur">
-                    <span className="truncate font-medium">{t.name}{t.isLocal ? " (you)" : ""}</span>
+                    <span className="truncate font-medium">
+                      {t.name}
+                      {t.isLocal ? " (you)" : ""}
+                    </span>
                     {!t.micEnabled && <MicOff className="ml-auto size-3.5 text-destructive" />}
                   </div>
                 </div>
@@ -432,7 +499,10 @@ function RoomPage() {
           {/* reactions */}
           <div className="pointer-events-none absolute bottom-24 right-6 flex flex-col gap-1">
             {reactions.map((r) => (
-              <span key={r.id} className="animate-fade-in rounded-full bg-white/10 px-2 py-1 text-sm backdrop-blur">
+              <span
+                key={r.id}
+                className="animate-fade-in rounded-full bg-white/10 px-2 py-1 text-sm backdrop-blur"
+              >
                 {r.emoji} {r.name}
               </span>
             ))}
@@ -440,22 +510,58 @@ function RoomPage() {
 
           {/* controls */}
           <div className="mt-3 flex items-center justify-center gap-2">
-            <Button size="icon" variant={micOn ? "secondary" : "destructive"} onClick={toggleMic} aria-label="Toggle microphone" className="size-11 rounded-full">
+            <Button
+              size="icon"
+              variant={micOn ? "secondary" : "destructive"}
+              onClick={toggleMic}
+              aria-label="Toggle microphone"
+              className="size-11 rounded-full"
+            >
               {micOn ? <Mic className="size-5" /> : <MicOff className="size-5" />}
             </Button>
-            <Button size="icon" variant={camOn ? "secondary" : "destructive"} onClick={toggleCam} aria-label="Toggle camera" className="size-11 rounded-full">
+            <Button
+              size="icon"
+              variant={camOn ? "secondary" : "destructive"}
+              onClick={toggleCam}
+              aria-label="Toggle camera"
+              className="size-11 rounded-full"
+            >
               {camOn ? <VideoIcon className="size-5" /> : <VideoOff className="size-5" />}
             </Button>
-            <Button size="icon" variant="secondary" onClick={shareScreen} aria-label="Share screen" className="size-11 rounded-full">
+            <Button
+              size="icon"
+              variant="secondary"
+              onClick={shareScreen}
+              aria-label="Share screen"
+              className="size-11 rounded-full"
+            >
               <MonitorUp className="size-5" />
             </Button>
-            <Button size="icon" variant="secondary" aria-label="Raise hand" className="size-11 rounded-full" onClick={() => socketRef.current?.raiseHand()}>
+            <Button
+              size="icon"
+              variant="secondary"
+              aria-label="Raise hand"
+              className="size-11 rounded-full"
+              onClick={() => socketRef.current?.raiseHand()}
+            >
               <Hand className="size-5" />
             </Button>
-            <Button size="icon" variant="secondary" aria-label="Send reaction" className="size-11 rounded-full" onClick={() => socketRef.current?.reaction("👍")}>
+            <Button
+              size="icon"
+              variant="secondary"
+              aria-label="Send reaction"
+              className="size-11 rounded-full"
+              onClick={() => socketRef.current?.reaction("👍")}
+            >
               <Smile className="size-5" />
             </Button>
-            <Button size="icon" variant="destructive" aria-label="Leave" className="size-11 rounded-full" onClick={leave}>
+            <Button
+              size="icon"
+              variant="destructive"
+              aria-label="Leave"
+              className="size-11 rounded-full"
+              onClick={leave}
+            >
               <PhoneOff className="size-5" />
             </Button>
           </div>
@@ -490,13 +596,21 @@ function RoomPage() {
           <aside className="flex w-80 shrink-0 flex-col border-l border-white/10">
             {panel === "chat" ? (
               <>
-                <div className="flex h-12 items-center border-b border-white/10 px-4 text-sm font-semibold">Chat</div>
+                <div className="flex h-12 items-center border-b border-white/10 px-4 text-sm font-semibold">
+                  Chat
+                </div>
                 <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
-                  {messages.length === 0 && <p className="text-xs text-white/40">No messages yet.</p>}
+                  {messages.length === 0 && (
+                    <p className="text-xs text-white/40">No messages yet.</p>
+                  )}
                   {messages.map((m) => (
                     <div key={m.id}>
                       <p className="text-[11px] font-semibold text-white/50">
-                        {m.display_name} · {new Date(m.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                        {m.display_name} ·{" "}
+                        {new Date(m.created_at).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
                       </p>
                       <p className="text-sm leading-snug">{m.text}</p>
                     </div>
@@ -519,11 +633,18 @@ function RoomPage() {
               </>
             ) : (
               <>
-                <div className="flex h-12 items-center border-b border-white/10 px-4 text-sm font-semibold">People ({tiles.length})</div>
+                <div className="flex h-12 items-center border-b border-white/10 px-4 text-sm font-semibold">
+                  People ({tiles.length})
+                </div>
                 <ul className="min-h-0 flex-1 space-y-1 overflow-y-auto p-3 text-sm">
                   {tiles.map((t) => (
-                    <li key={t.identity} className="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-white/5">
-                      <span className="grid size-7 place-items-center rounded-full bg-white/10 text-[10px] font-bold uppercase">{t.name.slice(0, 2)}</span>
+                    <li
+                      key={t.identity}
+                      className="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-white/5"
+                    >
+                      <span className="grid size-7 place-items-center rounded-full bg-white/10 text-[10px] font-bold uppercase">
+                        {t.name.slice(0, 2)}
+                      </span>
                       <span className="truncate">{t.name}</span>
                       {!t.micEnabled && <MicOff className="ml-auto size-3.5 text-destructive" />}
                     </li>
@@ -531,9 +652,17 @@ function RoomPage() {
                 </ul>
                 {tasks.length > 0 && (
                   <div className="border-t border-white/10 p-3">
-                    <p className="text-xs font-semibold uppercase tracking-wide text-white/50">Tasks</p>
+                    <p className="text-xs font-semibold uppercase tracking-wide text-white/50">
+                      Tasks
+                    </p>
                     {tasks.map((t) => (
-                      <TaskCard key={t.id} task={t} classId={id} ptoken={ptoken} onDone={() => api.tasks(id, ptoken).then(setTasks)} />
+                      <TaskCard
+                        key={t.id}
+                        task={t}
+                        classId={id}
+                        ptoken={ptoken}
+                        onDone={() => api.tasks(id, ptoken).then(setTasks)}
+                      />
                     ))}
                   </div>
                 )}
@@ -546,7 +675,17 @@ function RoomPage() {
   );
 }
 
-function TaskCard({ task, classId, ptoken, onDone }: { task: Task; classId: string; ptoken: string; onDone: () => void }) {
+function TaskCard({
+  task,
+  classId,
+  ptoken,
+  onDone,
+}: {
+  task: Task;
+  classId: string;
+  ptoken: string;
+  onDone: () => void;
+}) {
   const [sent, setSent] = useState(false);
   async function answer(idx: number) {
     try {
@@ -631,13 +770,21 @@ function Whiteboard({
 
   function pos(e: React.PointerEvent<HTMLCanvasElement>) {
     const rect = e.currentTarget.getBoundingClientRect();
-    return { x: ((e.clientX - rect.left) / rect.width) * e.currentTarget.width, y: ((e.clientY - rect.top) / rect.height) * e.currentTarget.height };
+    return {
+      x: ((e.clientX - rect.left) / rect.width) * e.currentTarget.width,
+      y: ((e.clientY - rect.top) / rect.height) * e.currentTarget.height,
+    };
   }
 
   function start(e: React.PointerEvent<HTMLCanvasElement>) {
     if (!canDraw) return;
     drawing.current = true;
-    current.current = { tool, color: tool === "eraser" ? "#0b1220" : color, width: tool === "eraser" ? width * 6 : width, points: [pos(e)] };
+    current.current = {
+      tool,
+      color: tool === "eraser" ? "#0b1220" : color,
+      width: tool === "eraser" ? width * 6 : width,
+      points: [pos(e)],
+    };
   }
   function move(e: React.PointerEvent<HTMLCanvasElement>) {
     if (!drawing.current || !current.current) return;
@@ -649,7 +796,9 @@ function Whiteboard({
     ctx.strokeStyle = current.current.color;
     ctx.lineWidth = current.current.width;
     ctx.lineCap = "round";
-    current.current.points.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+    current.current.points.forEach((p, i) =>
+      i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y),
+    );
     ctx.stroke();
   }
   async function end() {
@@ -672,13 +821,33 @@ function Whiteboard({
         <span className="text-sm font-semibold">Whiteboard</span>
         <div className="ml-2 flex gap-1">
           {(["pen", "highlighter", "eraser"] as const).map((t) => (
-            <Button key={t} size="sm" variant={tool === t ? "secondary" : "ghost"} onClick={() => setTool(t)} className="capitalize">
+            <Button
+              key={t}
+              size="sm"
+              variant={tool === t ? "secondary" : "ghost"}
+              onClick={() => setTool(t)}
+              className="capitalize"
+            >
               {t}
             </Button>
           ))}
         </div>
-        <input type="color" value={color} onChange={(e) => setColor(e.target.value)} aria-label="Ink colour" className="ml-2 h-7 w-8 rounded border border-white/20 bg-transparent" />
-        <input type="range" min={1} max={12} value={width} onChange={(e) => setWidth(Number(e.target.value))} aria-label="Stroke width" className="w-24" />
+        <input
+          type="color"
+          value={color}
+          onChange={(e) => setColor(e.target.value)}
+          aria-label="Ink colour"
+          className="ml-2 h-7 w-8 rounded border border-white/20 bg-transparent"
+        />
+        <input
+          type="range"
+          min={1}
+          max={12}
+          value={width}
+          onChange={(e) => setWidth(Number(e.target.value))}
+          aria-label="Stroke width"
+          className="w-24"
+        />
         <div className="ml-auto flex items-center gap-1">
           <Button size="sm" variant="ghost" onClick={() => setPage((p) => Math.max(0, p - 1))}>
             Prev
@@ -702,7 +871,11 @@ function Whiteboard({
         onPointerLeave={end}
         className={`min-h-0 flex-1 touch-none bg-[#0b1220] ${canDraw ? "cursor-crosshair" : "cursor-not-allowed"}`}
       />
-      {!canDraw && <p className="p-2 text-center text-xs text-white/40">The host has not granted you drawing access.</p>}
+      {!canDraw && (
+        <p className="p-2 text-center text-xs text-white/40">
+          The host has not granted you drawing access.
+        </p>
+      )}
     </div>
   );
 }

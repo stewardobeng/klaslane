@@ -138,8 +138,12 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
 export const api = {
   // auth
-  register: (body: { name: string; email: string; password: string; role: "student" | "instructor" }) =>
-    request<{ user: User }>("/auth/register", { method: "POST", body: JSON.stringify(body) }),
+  register: (body: {
+    name: string;
+    email: string;
+    password: string;
+    role: "student" | "instructor";
+  }) => request<{ user: User }>("/auth/register", { method: "POST", body: JSON.stringify(body) }),
   login: (body: { email: string; password: string }) =>
     request<{ user: User }>("/auth/login", { method: "POST", body: JSON.stringify(body) }),
   logout: () => request<void>("/auth/logout", { method: "POST" }),
@@ -155,13 +159,22 @@ export const api = {
     request<Klass>(`/classes/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteClass: (id: string) => request<void>(`/classes/${id}`, { method: "DELETE" }),
   invite: (id: string, email?: string) =>
-    request<{ token: string; join_url: string }>(`/classes/${id}/invitations${email ? `?email=${encodeURIComponent(email)}` : ""}`, { method: "POST" }),
+    request<{ token: string; join_url: string }>(
+      `/classes/${id}/invitations${email ? `?email=${encodeURIComponent(email)}` : ""}`,
+      { method: "POST" },
+    ),
 
   // room lifecycle
   join: (id: string, display_name: string, invite_token?: string) =>
-    request<JoinResult>(`/classes/${id}/join`, { method: "POST", body: JSON.stringify({ display_name, invite_token }) }),
+    request<JoinResult>(`/classes/${id}/join`, {
+      method: "POST",
+      body: JSON.stringify({ display_name, invite_token }),
+    }),
   guestJoin: (code: string, display_name: string) =>
-    request<JoinResult>("/classes/guest/join", { method: "POST", body: JSON.stringify({ code, display_name }) }),
+    request<JoinResult>("/classes/guest/join", {
+      method: "POST",
+      body: JSON.stringify({ code, display_name }),
+    }),
   myState: (id: string, ptoken: string) =>
     request<JoinResult>(`/classes/${id}/me`, { headers: { "X-Participant-Token": ptoken } }),
   participants: (id: string) => request<Participant[]>(`/classes/${id}/participants`),
@@ -181,7 +194,9 @@ export const api = {
       body: JSON.stringify({ text }),
     }),
   whiteboard: (id: string, ptoken: string) =>
-    request<WhiteboardPage[]>(`/classes/${id}/whiteboard`, { headers: { "X-Participant-Token": ptoken } }),
+    request<WhiteboardPage[]>(`/classes/${id}/whiteboard`, {
+      headers: { "X-Participant-Token": ptoken },
+    }),
   saveWhiteboard: (id: string, ptoken: string, page_index: number, strokes: Stroke[]) =>
     request<WhiteboardPage>(`/classes/${id}/whiteboard`, {
       method: "PUT",
@@ -190,16 +205,25 @@ export const api = {
     }),
   tasks: (id: string, ptoken: string) =>
     request<Task[]>(`/classes/${id}/tasks`, { headers: { "X-Participant-Token": ptoken } }),
-  createTask: (id: string, body: { kind: string; title: string; options: string[]; correct_index?: number | null }) =>
-    request<Task>(`/classes/${id}/tasks`, { method: "POST", body: JSON.stringify(body) }),
-  respond: (id: string, taskId: string, ptoken: string, body: { answer_index?: number; text?: string }) =>
+  createTask: (
+    id: string,
+    body: { kind: string; title: string; options: string[]; correct_index?: number | null },
+  ) => request<Task>(`/classes/${id}/tasks`, { method: "POST", body: JSON.stringify(body) }),
+  respond: (
+    id: string,
+    taskId: string,
+    ptoken: string,
+    body: { answer_index?: number; text?: string },
+  ) =>
     request<unknown>(`/classes/${id}/tasks/${taskId}/respond`, {
       method: "POST",
       headers: { "X-Participant-Token": ptoken },
       body: JSON.stringify(body),
     }),
   results: (id: string, taskId: string) =>
-    request<{ task: Task; counts: number[]; responses: Record<string, unknown>[] }>(`/classes/${id}/tasks/${taskId}/results`),
+    request<{ task: Task; counts: number[]; responses: Record<string, unknown>[] }>(
+      `/classes/${id}/tasks/${taskId}/results`,
+    ),
   docs: (id: string, ptoken: string) =>
     request<Doc[]>(`/classes/${id}/documents`, { headers: { "X-Participant-Token": ptoken } }),
   uploadDoc: (id: string, ptoken: string, file: File) => {
@@ -214,8 +238,10 @@ export const api = {
 
   // recordings
   recordings: (id: string) => request<Recording[]>(`/classes/${id}/recordings`),
-  startRecording: (id: string) => request<Recording>(`/classes/${id}/recordings/start`, { method: "POST" }),
-  stopRecording: (id: string) => request<Recording>(`/classes/${id}/recordings/stop`, { method: "POST" }),
+  startRecording: (id: string) =>
+    request<Recording>(`/classes/${id}/recordings/start`, { method: "POST" }),
+  stopRecording: (id: string) =>
+    request<Recording>(`/classes/${id}/recordings/stop`, { method: "POST" }),
 
   // admin
   overview: () => request<Record<string, number>>("/admin/overview"),

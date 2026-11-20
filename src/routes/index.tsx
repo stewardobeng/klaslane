@@ -7,17 +7,37 @@ export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
       { title: "Chalkline — Teach live, together" },
-      { name: "description", content: "Live virtual classrooms with HD video, shared whiteboard, chat and session recording." },
+      {
+        name: "description",
+        content:
+          "Live virtual classrooms with HD video, shared whiteboard, chat and session recording.",
+      },
     ],
   }),
   component: Landing,
 });
 
 const features = [
-  { icon: Radio, title: "Real-time HD classrooms", body: "Self-hosted WebRTC with adaptive quality, screen share and active speaker detection." },
-  { icon: PencilLine, title: "Shared whiteboard", body: "Multi-page canvas with pen, shapes and host-granted drawing permissions." },
-  { icon: MonitorUp, title: "Session recording", body: "One click records the class to MP4. Learners get the replay afterwards." },
-  { icon: ShieldCheck, title: "Roles and moderation", body: "Waiting rooms, mute-all, remove participant and room lock, enforced server-side." },
+  {
+    icon: Radio,
+    title: "Real-time HD classrooms",
+    body: "Self-hosted WebRTC with adaptive quality, screen share and active speaker detection.",
+  },
+  {
+    icon: PencilLine,
+    title: "Shared whiteboard",
+    body: "Multi-page canvas with pen, shapes and host-granted drawing permissions.",
+  },
+  {
+    icon: MonitorUp,
+    title: "Session recording",
+    body: "One click records the class to MP4. Learners get the replay afterwards.",
+  },
+  {
+    icon: ShieldCheck,
+    title: "Roles and moderation",
+    body: "Waiting rooms, mute-all, remove participant and room lock, enforced server-side.",
+  },
 ];
 
 function Landing() {
@@ -44,8 +64,8 @@ function Landing() {
             Teach live, together.
           </h1>
           <p className="mx-auto mt-5 max-w-2xl text-pretty text-lg text-muted-foreground">
-            Chalkline is a complete virtual classroom: HD video, shared whiteboard, in-room tasks and
-            recorded replays. Run it on your own server and keep every session.
+            Chalkline is a complete virtual classroom: HD video, shared whiteboard, in-room tasks
+            and recorded replays. Run it on your own server and keep every session.
           </p>
           <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
             <Button size="lg" asChild>

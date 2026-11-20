@@ -45,7 +45,12 @@ export async function signIn(email: string, password: string) {
   return user;
 }
 
-export async function signUp(input: { name: string; email: string; password: string; role: "student" | "instructor" }) {
+export async function signUp(input: {
+  name: string;
+  email: string;
+  password: string;
+  role: "student" | "instructor";
+}) {
   set({ error: null });
   const { user } = await api.register(input);
   set({ user, loading: false });

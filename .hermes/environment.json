@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "recipe": {
+    "name": "Vite",
+    "kind": "vite",
+    "bootstrap": ["bun install"],
+    "build": ["bun run build"],
+    "test": ["bun run test", "bun run lint", "bun run format"],
+    "start": "bun run dev",
+    "port": 8080,
+    "readinessPath": "/",
+    "evidence": [
+      "Detected package.json",
+      "Package manager: bun",
+      "Scripts: dev, build, build:dev, preview, lint, format, test, test:watch"
+    ]
+  },
+  "updatedAt": "2026-11-20T03:58:18.489990+00:00"
+}

@@ -30,7 +30,12 @@ function Admin() {
       setError("Admin only");
       return;
     }
-    Promise.all([api.overview(), api.adminUsers(), api.adminClasses(), api.adminRooms().catch(() => [])])
+    Promise.all([
+      api.overview(),
+      api.adminUsers(),
+      api.adminClasses(),
+      api.adminRooms().catch(() => []),
+    ])
       .then(([o, u, c, r]) => {
         setOverview(o);
         setPeople(u);
@@ -40,7 +45,10 @@ function Admin() {
       .catch((err) => setError(err instanceof Error ? err.message : "Could not load admin data"));
   }, [user]);
 
-  if (error) return <p className="rounded-lg bg-destructive/10 px-4 py-3 text-sm text-destructive">{error}</p>;
+  if (error)
+    return (
+      <p className="rounded-lg bg-destructive/10 px-4 py-3 text-sm text-destructive">{error}</p>
+    );
   if (!overview) return <Skeleton className="h-64 rounded-2xl" />;
 
   const cards = [
@@ -68,23 +76,31 @@ function Admin() {
       </div>
 
       <section className="rounded-2xl border border-border/60 bg-card">
-        <h2 className="border-b border-border/60 px-5 py-3 text-sm font-semibold uppercase tracking-wide text-muted-foreground">Users</h2>
+        <h2 className="border-b border-border/60 px-5 py-3 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+          Users
+        </h2>
         <div className="divide-y divide-border/50">
           {people.map((u) => (
             <div key={u.id} className="flex items-center gap-3 px-5 py-3 text-sm">
-              <span className="grid size-8 place-items-center rounded-full bg-secondary text-xs font-bold uppercase">{u.name.slice(0, 2)}</span>
+              <span className="grid size-8 place-items-center rounded-full bg-secondary text-xs font-bold uppercase">
+                {u.name.slice(0, 2)}
+              </span>
               <div>
                 <p className="font-medium">{u.name}</p>
                 <p className="text-xs text-muted-foreground">{u.email}</p>
               </div>
-              <span className="ml-auto rounded bg-secondary px-2 py-0.5 text-[10px] font-semibold uppercase text-muted-foreground">{u.role}</span>
+              <span className="ml-auto rounded bg-secondary px-2 py-0.5 text-[10px] font-semibold uppercase text-muted-foreground">
+                {u.role}
+              </span>
             </div>
           ))}
         </div>
       </section>
 
       <section className="rounded-2xl border border-border/60 bg-card">
-        <h2 className="border-b border-border/60 px-5 py-3 text-sm font-semibold uppercase tracking-wide text-muted-foreground">All classes</h2>
+        <h2 className="border-b border-border/60 px-5 py-3 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+          All classes
+        </h2>
         <div className="divide-y divide-border/50">
           {classes.map((c) => (
             <div key={c.id} className="flex items-center gap-3 px-5 py-3 text-sm">

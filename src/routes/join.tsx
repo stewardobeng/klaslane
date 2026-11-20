@@ -49,17 +49,36 @@ function JoinByCode() {
           <KeyRound className="size-5" />
         </span>
         <h1 className="mt-4 text-2xl font-bold tracking-tight">Join a class</h1>
-        <p className="mt-1 text-sm text-muted-foreground">Enter the join code your instructor shared.</p>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Enter the join code your instructor shared.
+        </p>
         <form onSubmit={submit} className="mt-6 space-y-4">
           <div className="space-y-2">
             <Label htmlFor="code">Join code</Label>
-            <Input id="code" required value={code} onChange={(e) => setCode(e.target.value)} placeholder="lin-alg-101" className="font-mono tracking-wider" />
+            <Input
+              id="code"
+              required
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              placeholder="lin-alg-101"
+              className="font-mono tracking-wider"
+            />
           </div>
           <div className="space-y-2">
             <Label htmlFor="name">Display name</Label>
-            <Input id="name" required value={name} onChange={(e) => setName(e.target.value)} placeholder="How others will see you" />
+            <Input
+              id="name"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="How others will see you"
+            />
           </div>
-          {error && <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
+          {error && (
+            <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+              {error}
+            </p>
+          )}
           <Button type="submit" className="w-full" disabled={busy}>
             {busy ? "Joining…" : "Continue"}
           </Button>

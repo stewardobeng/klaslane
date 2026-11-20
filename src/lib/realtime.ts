@@ -3,7 +3,16 @@ export type RealtimeEvent =
   | { type: "hello"; participant_id: string; role: string; can_draw: boolean; status: string }
   | { type: "presence"; event: string; roster?: RosterEntry[] }
   | { type: "state"; roster: RosterEntry[]; hands: HandEntry[] }
-  | { type: "chat"; message: { id: string; display_name: string; text: string; created_at: string; user_id: string | null } }
+  | {
+      type: "chat";
+      message: {
+        id: string;
+        display_name: string;
+        text: string;
+        created_at: string;
+        user_id: string | null;
+      };
+    }
   | { type: "chat_deleted"; message_id: string }
   | { type: "wb_stroke"; page_index: number; stroke: unknown; by: string }
   | { type: "wb_clear"; page_index: number }
@@ -19,16 +28,30 @@ export type RealtimeEvent =
   | { type: "task_results"; task_id: string; counts: number[]; total: number }
   | { type: "document"; document: unknown }
   | { type: "document_page"; document_id: string; page: number }
-  | { type: "recording"; event: string; recording?: unknown; recording_id?: string; file_name?: string }
+  | {
+      type: "recording";
+      event: string;
+      recording?: unknown;
+      recording_id?: string;
+      file_name?: string;
+    }
   | { type: "room_lock"; locked: boolean }
   | { type: "mute_all" }
   | { type: "ended" }
   | { type: "error"; code: string };
 
-export type RosterEntry = { participant_id: string; display_name: string; role: string; can_draw: boolean };
+export type RosterEntry = {
+  participant_id: string;
+  display_name: string;
+  role: string;
+  can_draw: boolean;
+};
 export type HandEntry = { participant_id: string; display_name: string };
 
-type Handlers = { onEvent: (e: RealtimeEvent) => void; onStatus: (s: "connecting" | "open" | "closed") => void };
+type Handlers = {
+  onEvent: (e: RealtimeEvent) => void;
+  onStatus: (s: "connecting" | "open" | "closed") => void;
+};
 
 export class RoomSocket {
   private ws: WebSocket | null = null;

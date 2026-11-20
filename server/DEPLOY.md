@@ -17,11 +17,11 @@ containers: db (postgres:16), redis, livekit, egress, api
 
 ## Services
 
-| Unit | What | Notes |
-| --- | --- | --- |
-| `gradroom.service` | Frontend SSR | `/opt/gradroom`, `node .output/server/index.mjs`, port 3100 |
-| `caddy.service` | TLS + reverse proxy | `/etc/caddy/Caddyfile`, Let's Encrypt auto-renew |
-| `gradroom-stack-*` (compose) | db, redis, livekit, egress, api | `/opt/gradroom-stack/docker-compose.yml` |
+| Unit                         | What                            | Notes                                                       |
+| ---------------------------- | ------------------------------- | ----------------------------------------------------------- |
+| `gradroom.service`           | Frontend SSR                    | `/opt/gradroom`, `node .output/server/index.mjs`, port 3100 |
+| `caddy.service`              | TLS + reverse proxy             | `/etc/caddy/Caddyfile`, Let's Encrypt auto-renew            |
+| `gradroom-stack-*` (compose) | db, redis, livekit, egress, api | `/opt/gradroom-stack/docker-compose.yml`                    |
 
 ## Common operations
 
@@ -61,11 +61,11 @@ sudo grep '^ADMIN_PASSWORD=' /opt/gradroom-stack/.env
 
 ## Data and backups
 
-| Path | Contents |
-| --- | --- |
-| `/opt/gradroom-stack/data/postgres` | Postgres data directory |
+| Path                                         | Contents                                      |
+| -------------------------------------------- | --------------------------------------------- |
+| `/opt/gradroom-stack/data/postgres`          | Postgres data directory                       |
 | `/opt/gradroom-stack/data/recordings/videos` | MP4 recordings (uid 1001, egress writes here) |
-| `/opt/gradroom-stack/data/uploads` | Shared documents (PDF/images) |
+| `/opt/gradroom-stack/data/uploads`           | Shared documents (PDF/images)                 |
 
 ```bash
 # database dump
@@ -93,10 +93,10 @@ New ACCEPT rules must be inserted **before** the trailing `REJECT` rule, then `n
 
 ## Demo accounts
 
-| Role | Email | Password |
-| --- | --- | --- |
+| Role       | Email                   | Password       |
+| ---------- | ----------------------- | -------------- |
 | Instructor | instructor@gradroom.app | Instructor123! |
-| Student | student@gradroom.app | Student123! |
+| Student    | student@gradroom.app    | Student123!    |
 
 These exist only because `SEED_DEMO=true`. Set it to `false` for production and remove the rows.
 

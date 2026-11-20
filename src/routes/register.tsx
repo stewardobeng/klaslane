@@ -8,13 +8,23 @@ import { AuthShell } from "./login";
 import { signUp } from "@/lib/session";
 
 export const Route = createFileRoute("/register")({
-  head: () => ({ meta: [{ title: "Create account — Chalkline" }, { name: "description", content: "Create your Chalkline account." }] }),
+  head: () => ({
+    meta: [
+      { title: "Create account — Chalkline" },
+      { name: "description", content: "Create your Chalkline account." },
+    ],
+  }),
   component: Register,
 });
 
 function Register() {
   const nav = useNavigate();
-  const [form, setForm] = useState({ name: "", email: "", password: "", role: "student" as "student" | "instructor" });
+  const [form, setForm] = useState({
+    name: "",
+    email: "",
+    password: "",
+    role: "student" as "student" | "instructor",
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -44,15 +54,37 @@ function Register() {
       <form onSubmit={submit} className="mt-6 space-y-4">
         <div className="space-y-2">
           <Label htmlFor="name">Full name</Label>
-          <Input id="name" required value={form.name} onChange={(e) => set("name", e.target.value)} placeholder="Ama Mensah" />
+          <Input
+            id="name"
+            required
+            value={form.name}
+            onChange={(e) => set("name", e.target.value)}
+            placeholder="Ama Mensah"
+          />
         </div>
         <div className="space-y-2">
           <Label htmlFor="email">Email</Label>
-          <Input id="email" type="email" required autoComplete="email" value={form.email} onChange={(e) => set("email", e.target.value)} placeholder="you@school.edu" />
+          <Input
+            id="email"
+            type="email"
+            required
+            autoComplete="email"
+            value={form.email}
+            onChange={(e) => set("email", e.target.value)}
+            placeholder="you@school.edu"
+          />
         </div>
         <div className="space-y-2">
           <Label htmlFor="password">Password</Label>
-          <Input id="password" type="password" required autoComplete="new-password" value={form.password} onChange={(e) => set("password", e.target.value)} placeholder="At least 8 characters" />
+          <Input
+            id="password"
+            type="password"
+            required
+            autoComplete="new-password"
+            value={form.password}
+            onChange={(e) => set("password", e.target.value)}
+            placeholder="At least 8 characters"
+          />
         </div>
         <fieldset className="space-y-2">
           <legend className="text-sm font-medium">I am joining as</legend>
@@ -64,7 +96,9 @@ function Register() {
                 onClick={() => set("role", role)}
                 aria-pressed={form.role === role}
                 className={`rounded-lg border px-3 py-2 text-sm font-medium capitalize transition-colors ${
-                  form.role === role ? "border-primary bg-primary/10 text-foreground" : "border-border text-muted-foreground hover:text-foreground"
+                  form.role === role
+                    ? "border-primary bg-primary/10 text-foreground"
+                    : "border-border text-muted-foreground hover:text-foreground"
                 }`}
               >
                 {role}
@@ -73,7 +107,10 @@ function Register() {
           </div>
         </fieldset>
         {error && (
-          <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+          <p
+            role="alert"
+            className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive"
+          >
             {error}
           </p>
         )}

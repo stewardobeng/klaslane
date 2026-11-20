@@ -43,11 +43,16 @@ export function AppShell({ children, wide }: { children: ReactNode; wide?: boole
 
   return (
     <div className="min-h-screen bg-background">
-      <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 rounded bg-primary px-3 py-1 text-primary-foreground">
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 rounded bg-primary px-3 py-1 text-primary-foreground"
+      >
         Skip to content
       </a>
       <header className="sticky top-0 z-30 border-b border-border/60 bg-background/85 backdrop-blur">
-        <div className={`mx-auto flex h-16 items-center gap-4 px-4 ${wide ? "max-w-[1600px]" : "max-w-6xl"}`}>
+        <div
+          className={`mx-auto flex h-16 items-center gap-4 px-4 ${wide ? "max-w-[1600px]" : "max-w-6xl"}`}
+        >
           <Logo />
           <nav className="ml-4 hidden items-center gap-1 sm:flex" aria-label="Main">
             <Link
@@ -118,7 +123,9 @@ export function StatusPill({ status }: { status: string }) {
     cancelled: "bg-destructive/15 text-destructive",
   };
   return (
-    <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold capitalize ${map[status] ?? "bg-secondary"}`}>
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold capitalize ${map[status] ?? "bg-secondary"}`}
+    >
       {status === "live" && <span className="size-1.5 animate-pulse rounded-full bg-success" />}
       {status}
     </span>
