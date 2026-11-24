@@ -1,0 +1,16 @@
+[Unit]
+Description=Chalkline mediasoup TURN relay
+After=network-online.target docker.service caddy.service
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+ExecStartPre=/usr/local/sbin/chalkline-sync-turn-tls
+ExecStart=/usr/bin/docker run --rm --name chalkline-turn --network host --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --memory 256m --cpus 0.75 -v /run/chalkline-turn:/run/chalkline-turn:ro chalkline-turn:4.7.0 -c /run/chalkline-turn/turnserver.conf --pidfile=/tmp/turnserver.pid
+ExecStop=/usr/bin/docker stop -t 5 chalkline-turn
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

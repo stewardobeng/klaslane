@@ -11,7 +11,22 @@ export type User = {
   email: string;
   role: Role;
   created_at: string;
+  avatar_url: string | null;
+  two_factor_enabled: boolean;
+  authenticator_enabled?: boolean;
+  whatsapp_phone_hint?: string | null;
 };
+
+export type VerificationMethod = "authenticator" | "whatsapp" | "recovery";
+export type SignInChallenge = {
+  two_factor_required: true;
+  challenge: string;
+  methods?: VerificationMethod[];
+  whatsapp_phone_hint?: string | null;
+};
+export type SignInResult = { user: User } | SignInChallenge;
+export type AuthenticatorSetup = { secret: string; qr_image: string; expires_at: string };
+export type RecoveryCodes = { user: User; recovery_codes: string[] };
 
 export type Klass = {
   id: string;
@@ -20,6 +35,9 @@ export type Klass = {
   description: string;
   host_id: string;
   host_name: string | null;
+  classroom_id: string | null;
+  is_meeting: boolean;
+  allow_guests: boolean;
   start_at: string;
   duration_min: number;
   join_code: string;
@@ -34,6 +52,110 @@ export type Klass = {
   is_host: boolean;
 };
 
+export type MeetingPermission = {
+  id: string;
+  student: string;
+  classroom: string | null;
+  duration_min: number;
+  state: "pending" | "approved" | "used" | "expired" | "revoked" | "declined";
+  can_review: boolean;
+  expires_at: string | null;
+};
+
+export type AttendanceRules = {
+  mode: "all" | "any";
+  minimum_minutes: number;
+  join_before_last: number;
+  stay_until_last: number;
+};
+
+export type Attendance = {
+  tracked: boolean;
+  rules: AttendanceRules;
+  snapshot_at: string | null;
+  rows: {
+    id: string;
+    name: string;
+    minutes: number;
+    first_join: string | null;
+    last_seen: string | null;
+    automatic: boolean | null;
+    snapshot: boolean | null;
+  }[];
+};
+
+export type AssignmentAttachment = { id: string; name: string; size_bytes: number };
+export type AssignmentSubmission = {
+  id: string;
+  student_name: string;
+  answer: string;
+  link: string | null;
+  submitted_at: string;
+  score: number | null;
+  feedback: string | null;
+  graded_at: string | null;
+  late: boolean;
+  files: AssignmentAttachment[];
+};
+export type ClassroomAssignment = {
+  id: string;
+  title: string;
+  instructions: string;
+  due_at: string | null;
+  points: number;
+  allow_text: boolean;
+  allow_link: boolean;
+  allow_files: boolean;
+  pending: number;
+  files: AssignmentAttachment[];
+  submission: AssignmentSubmission | null;
+};
+export type AssignmentNotice = {
+  id: string;
+  kind: "assigned" | "submitted" | "graded";
+  actor_name: string;
+  title: string;
+  classroom_id: string;
+  assignment_id: string;
+  created_at: string;
+  read: boolean;
+};
+
+export type Classroom = {
+  id: string;
+  title: string;
+  subject: string;
+  description: string;
+  teacher: string;
+  membership: "host" | "pending" | "approved" | "declined";
+  enrollment_code: string | null;
+  has_live_session: boolean;
+};
+
+export type ClassroomMember = {
+  user_id: string;
+  name: string;
+  email: string;
+  status: "pending" | "approved" | "declined";
+  requested_at: string;
+};
+
+export type ClassroomResource = {
+  id: string;
+  title: string;
+  url: string | null;
+  file_name: string | null;
+  size_bytes: number | null;
+  created_at: string;
+};
+
+export type ClassroomDetail = {
+  classroom: Classroom;
+  sessions: Klass[];
+  resources: ClassroomResource[];
+  members: ClassroomMember[];
+};
+
 export type Participant = {
   id: string;
   display_name: string;
@@ -42,6 +164,14 @@ export type Participant = {
   can_draw: boolean;
   identity: string;
   joined_at: string | null;
+};
+
+export type ShareStatus = "idle" | "requested" | "approved";
+export type ShareDecision = "approve" | "deny" | "revoke";
+export type ScreenShareState = {
+  status: ShareStatus;
+  is_owner: boolean;
+  queue: { id: string; identity: string; name: string; status: Exclude<ShareStatus, "idle"> }[];
 };
 
 export type JoinResult = {
@@ -70,8 +200,26 @@ export type Task = {
   title: string;
   options: string[];
   correct_index: number | null;
+  answered?: boolean;
   is_open: boolean;
   created_at: string;
+};
+
+export type FirefliesKey = {
+  id: string;
+  label: string;
+  enabled: boolean;
+  available_at: string;
+  last_used_at: string | null;
+};
+
+export type RecordingTranscript = {
+  state: "idle" | "queued" | "uploading" | "confirming" | "processing" | "completed" | "failed";
+  error: string | null;
+  result: {
+    sentences: { speaker_name: string | null; text: string; start_time: number }[];
+    summary: { overview: string | null; action_items: string | null } | null;
+  } | null;
 };
 
 export type Recording = {
@@ -83,6 +231,51 @@ export type Recording = {
   started_at: string;
   ended_at: string | null;
   error: string | null;
+};
+
+export type AdminRecording = Recording & { class_id: string; class_title: string };
+
+type ResourceUsage = { used_bytes: number; total_bytes: number };
+
+export type SystemUsage = {
+  cpu_percent: number;
+  memory: ResourceUsage;
+  storage: ResourceUsage;
+  recording_bytes: number;
+};
+
+export type RecordingDeletionResult = { deleted: number; skipped: number; failed: number };
+
+export type LiveKitProvider = {
+  id: string;
+  name: string;
+  url: string | null;
+  local: boolean;
+  capacity: number;
+  room_limit: number;
+  enabled: boolean;
+  recording_configured: boolean;
+  webhook_path: string | null;
+};
+
+export type LiveKitUsage = LiveKitProvider & {
+  healthy: boolean;
+  connected: number;
+  reserved: number;
+  rooms: number;
+};
+
+type LiveKitConfiguration = {
+  name: string;
+  capacity: number;
+  room_limit: number;
+  storage?: {
+    bucket: string;
+    region: string;
+    endpoint?: string;
+    access_key: string;
+    secret: string;
+  };
 };
 
 export type Doc = {
@@ -113,11 +306,12 @@ export class ApiError extends Error {
 }
 
 function csrfToken(): string {
+  if (typeof document === "undefined") return "";
   const match = document.cookie.match(/(?:^|;\s*)gr_csrf=([^;]+)/);
-  return match ? decodeURIComponent(match[1]) : "";
+  return match?.[1] ? decodeURIComponent(match[1]) : "";
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+async function sendRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const method = (options.method ?? "GET").toUpperCase();
   const headers = new Headers(options.headers);
   if (!(options.body instanceof FormData)) headers.set("Content-Type", "application/json");
@@ -136,6 +330,29 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+let refreshInFlight: Promise<unknown> | undefined;
+
+function renewSession() {
+  refreshInFlight ??= sendRequest("/auth/refresh", { method: "POST" }).finally(() => {
+    refreshInFlight = undefined;
+  });
+  return refreshInFlight;
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  try {
+    return await sendRequest<T>(path, options);
+  } catch (error) {
+    const canRenew =
+      !path.startsWith("/auth/") || path === "/auth/me" || path.startsWith("/auth/me/");
+    if (!(error instanceof ApiError) || error.status !== 401 || !canRenew || !csrfToken()) {
+      throw error;
+    }
+    await renewSession();
+    return sendRequest<T>(path, options);
+  }
+}
+
 export const api = {
   // auth
   register: (body: {
@@ -145,15 +362,143 @@ export const api = {
     role: "student" | "instructor";
   }) => request<{ user: User }>("/auth/register", { method: "POST", body: JSON.stringify(body) }),
   login: (body: { email: string; password: string }) =>
-    request<{ user: User }>("/auth/login", { method: "POST", body: JSON.stringify(body) }),
+    request<SignInResult>("/auth/login", { method: "POST", body: JSON.stringify(body) }),
+  verifyLogin: (challenge: string, code: string, method?: VerificationMethod) =>
+    request<{ user: User }>("/auth/login/verify", {
+      method: "POST",
+      body: JSON.stringify({ challenge, code, method }),
+    }),
+  sendLoginWhatsApp: (challenge: string) =>
+    request<{ expires_in: number }>("/auth/login/whatsapp/send", {
+      method: "POST",
+      body: JSON.stringify({ challenge }),
+    }),
+  sendWhatsAppSetup: (body: { phone: string; current_password: string; code?: string }) =>
+    request<{ expires_in: number }>("/auth/me/two-factor/whatsapp/send", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  enableWhatsApp: (phone: string, code: string) =>
+    request<RecoveryCodes>("/auth/me/two-factor/whatsapp/enable", {
+      method: "POST",
+      body: JSON.stringify({ phone, code }),
+    }),
+  disableWhatsApp: (current_password: string, code: string) =>
+    request<User>("/auth/me/two-factor/whatsapp/disable", {
+      method: "POST",
+      body: JSON.stringify({ current_password, code }),
+    }),
   logout: () => request<void>("/auth/logout", { method: "POST" }),
   me: () => request<User>("/auth/me"),
+  updateProfile: (name: string) =>
+    request<User>("/auth/me", { method: "PATCH", body: JSON.stringify({ name }) }),
+  uploadAvatar: (photo: File) => {
+    const form = new FormData();
+    form.set("photo", photo);
+    return request<User>("/auth/me/avatar", { method: "POST", body: form });
+  },
+  removeAvatar: () => request<User>("/auth/me/avatar", { method: "DELETE" }),
+  changePassword: (body: { current_password: string; new_password: string; code?: string }) =>
+    request<void>("/auth/me/password", { method: "POST", body: JSON.stringify(body) }),
+  setupAuthenticator: (current_password: string, code?: string) =>
+    request<AuthenticatorSetup>("/auth/me/two-factor/setup", {
+      method: "POST",
+      body: JSON.stringify({ current_password, code }),
+    }),
+  enableAuthenticator: (code: string) =>
+    request<RecoveryCodes>("/auth/me/two-factor/enable", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+  disableAuthenticator: (current_password: string, code: string) =>
+    request<User>("/auth/me/two-factor/disable", {
+      method: "POST",
+      body: JSON.stringify({ current_password, code }),
+    }),
+  replaceRecoveryCodes: (current_password: string, code: string) =>
+    request<RecoveryCodes>("/auth/me/two-factor/recovery-codes", {
+      method: "POST",
+      body: JSON.stringify({ current_password, code }),
+    }),
 
-  // classes
+  // classrooms
+  assignments: (room: string) =>
+    request<{ manages: boolean; items: ClassroomAssignment[] }>(`/classrooms/${room}/assignments`),
+  publishAssignment: (room: string, body: FormData) =>
+    request<{ id: string }>(`/classrooms/${room}/assignments`, { method: "POST", body }),
+  submitAssignment: (room: string, assignment: string, body: FormData) =>
+    request<{ id: string }>(`/classrooms/${room}/assignments/${assignment}/submission`, {
+      method: "PUT",
+      body,
+    }),
+  assignmentSubmissions: (room: string, assignment: string) =>
+    request<AssignmentSubmission[]>(`/classrooms/${room}/assignments/${assignment}/submissions`),
+  gradeAssignment: (
+    room: string,
+    assignment: string,
+    submission: string,
+    score: number,
+    feedback: string,
+  ) =>
+    request<{ id: string }>(
+      `/classrooms/${room}/assignments/${assignment}/submissions/${submission}/grade`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ score, feedback }),
+      },
+    ),
+  assignmentNotices: () =>
+    request<{ unread: number; items: AssignmentNotice[] }>("/assignment-notifications"),
+  readAssignmentNotice: (id: string) =>
+    request<void>(`/assignment-notifications/${id}/read`, { method: "POST" }),
+  classrooms: () => request<Classroom[]>("/classrooms"),
+  classroom: (id: string) => request<ClassroomDetail>(`/classrooms/${id}`),
+  createClassroom: (body: { title: string; subject: string; description: string }) =>
+    request<Classroom>("/classrooms", { method: "POST", body: JSON.stringify(body) }),
+  enroll: (code: string) =>
+    request<Classroom>("/classrooms/enroll", { method: "POST", body: JSON.stringify({ code }) }),
+  decideEnrollment: (id: string, memberId: string, status: "approved" | "declined") =>
+    request<ClassroomMember>(`/classrooms/${id}/members/${memberId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    }),
+  createSession: (
+    id: string,
+    body: { title?: string; start_at?: string; duration_min: number; allow_guests: boolean },
+  ) => request<Klass>(`/classrooms/${id}/sessions`, { method: "POST", body: JSON.stringify(body) }),
+  shareResource: (id: string, form: FormData) =>
+    request<ClassroomResource>(`/classrooms/${id}/resources`, { method: "POST", body: form }),
+  meetingPermissions: () => request<MeetingPermission[]>("/meeting-requests"),
+  requestMeeting: (duration_min: number, classroom_id: string | null) =>
+    request<MeetingPermission>("/meeting-requests", {
+      method: "POST",
+      body: JSON.stringify({ duration_min, classroom_id }),
+    }),
+  reviewMeeting: (id: string, action: "approve" | "decline" | "revoke") =>
+    request<MeetingPermission>(`/meeting-requests/${id}/${action}`, { method: "POST" }),
+  restartMeeting: (id: string) => request<Klass>(`/classes/${id}/restart`, { method: "POST" }),
+  attendance: (id: string) => request<Attendance>(`/classes/${id}/attendance`),
+  classroomAttendance: (id: string) =>
+    request<(Attendance & { id: string; title: string; start_at: string })[]>(
+      `/classrooms/${id}/attendance`,
+    ),
+  setAttendance: (id: string, rules: AttendanceRules) =>
+    request<Attendance>(`/classes/${id}/attendance`, {
+      method: "PUT",
+      body: JSON.stringify(rules),
+    }),
+  snapshotAttendance: (id: string) =>
+    request<Attendance>(`/classes/${id}/attendance/snapshot`, { method: "POST" }),
+  createMeeting: (title: string) =>
+    request<Klass>("/classes/meetings", { method: "POST", body: JSON.stringify({ title }) }),
+
+  // session details
   classes: (scope: "mine" | "upcoming" | "past" | "joined" | "all" = "mine") =>
     request<Klass[]>(`/classes?scope=${scope}`),
-  klass: (id: string, invite?: string) =>
-    request<Klass>(`/classes/${id}${invite ? `?invite=${encodeURIComponent(invite)}` : ""}`),
+  klass: (id: string, invite?: string, participantToken?: string) =>
+    request<Klass>(`/classes/${id}${invite ? `?invite=${encodeURIComponent(invite)}` : ""}`, {
+      ...(participantToken ? { headers: { "X-Participant-Token": participantToken } } : {}),
+    }),
   createClass: (body: Partial<Klass> & { title: string; start_at: string }) =>
     request<Klass>("/classes", { method: "POST", body: JSON.stringify(body) }),
   updateClass: (id: string, body: Record<string, unknown>) =>
@@ -183,9 +528,52 @@ export const api = {
     }),
   myState: (id: string, ptoken: string) =>
     request<JoinResult>(`/classes/${id}/me`, { headers: { "X-Participant-Token": ptoken } }),
+  resumeRoom: (id: string, guest: boolean) =>
+    request<JoinResult | null>(`/classes/${id}/resume?guest=${guest}`),
+  changeDisplayName: (id: string, ptoken: string, display_name: string) =>
+    request<Participant>(`/classes/${id}/me`, {
+      method: "PATCH",
+      headers: { "X-Participant-Token": ptoken },
+      body: JSON.stringify({ display_name }),
+    }),
   participants: (id: string) => request<Participant[]>(`/classes/${id}/participants`),
-  moderate: (id: string, participantId: string, action: "admit" | "deny" | "remove" | "draw") =>
+  participantAvatar: async (
+    id: string,
+    participantId: string,
+    version: string,
+    ptoken: string,
+    signal: AbortSignal,
+  ) => {
+    const path = `/classes/${id}/participants/${encodeURIComponent(participantId)}/avatar/${encodeURIComponent(version)}`;
+    const response = await fetch(`${API_BASE}${path}`, {
+      headers: { "X-Participant-Token": ptoken },
+      signal,
+    });
+    return response.ok ? response.blob() : null;
+  },
+  moderate: (
+    id: string,
+    participantId: string,
+    action: "admit" | "deny" | "remove" | "draw" | "mute" | "camera-off",
+  ) =>
     request<unknown>(`/classes/${id}/participants/${participantId}/${action}`, { method: "POST" }),
+  screenShareState: (id: string, ptoken: string) =>
+    request<ScreenShareState>(`/classes/${id}/screen-share`, {
+      headers: { "X-Participant-Token": ptoken },
+    }),
+  changeOwnShare: (id: string, ptoken: string, action: "request" | "release", trackSid?: string) =>
+    request<{ status: ShareStatus }>(
+      `/classes/${id}/screen-share/${action}${trackSid ? `?track_sid=${encodeURIComponent(trackSid)}` : ""}`,
+      {
+        method: "POST",
+        headers: { "X-Participant-Token": ptoken },
+      },
+    ),
+  decideShare: (id: string, participantId: string, decision: ShareDecision) =>
+    request<{ status: ShareStatus }>(
+      `/classes/${id}/participants/${participantId}/screen-share/${decision}`,
+      { method: "POST" },
+    ),
   lock: (id: string, locked: boolean) =>
     request<unknown>(`/classes/${id}/lock?locked=${locked}`, { method: "POST" }),
   muteAll: (id: string) => request<unknown>(`/classes/${id}/mute-all`, { method: "POST" }),
@@ -209,6 +597,17 @@ export const api = {
       headers: { "X-Participant-Token": ptoken },
       body: JSON.stringify({ page_index, strokes }),
     }),
+  appendWhiteboardStroke: (
+    id: string,
+    ptoken: string,
+    page: number,
+    stroke: Stroke & { id: string },
+  ) =>
+    request<WhiteboardPage>(`/classes/${id}/whiteboard/${page}/strokes`, {
+      method: "POST",
+      headers: { "X-Participant-Token": ptoken },
+      body: JSON.stringify(stroke),
+    }),
   tasks: (id: string, ptoken: string) =>
     request<Task[]>(`/classes/${id}/tasks`, { headers: { "X-Participant-Token": ptoken } }),
   createTask: (
@@ -226,6 +625,8 @@ export const api = {
       headers: { "X-Participant-Token": ptoken },
       body: JSON.stringify(body),
     }),
+  closeTask: (id: string, taskId: string) =>
+    request<Task>(`/classes/${id}/tasks/${taskId}/close`, { method: "POST" }),
   results: (id: string, taskId: string) =>
     request<{ task: Task; counts: number[]; responses: Record<string, unknown>[] }>(
       `/classes/${id}/tasks/${taskId}/results`,
@@ -249,11 +650,50 @@ export const api = {
   stopRecording: (id: string) =>
     request<Recording>(`/classes/${id}/recordings/stop`, { method: "POST" }),
 
+  deleteRecording: (id: string) => request<void>(`/recordings/${id}`, { method: "DELETE" }),
+
+  recordingTranscript: (id: string) => request<RecordingTranscript>(`/recordings/${id}/transcript`),
+  transcribeRecording: (id: string) =>
+    request<RecordingTranscript>(`/recordings/${id}/transcript`, { method: "POST" }),
+  firefliesKeys: () => request<FirefliesKey[]>("/admin/fireflies/keys"),
+  addFirefliesKey: (label: string, key: string) =>
+    request<FirefliesKey>("/admin/fireflies/keys", {
+      method: "POST",
+      body: JSON.stringify({ label, key }),
+    }),
+  setFirefliesKey: (id: string, enabled: boolean) =>
+    request<FirefliesKey>(`/admin/fireflies/keys/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
+    }),
+  deleteFirefliesKey: (id: string) =>
+    request<void>(`/admin/fireflies/keys/${id}`, { method: "DELETE" }),
+
   // admin
-  overview: () => request<Record<string, number>>("/admin/overview"),
+  adminRecordings: () => request<AdminRecording[]>("/admin/recordings"),
+  deleteAllRecordings: () =>
+    request<RecordingDeletionResult>("/admin/recordings", { method: "DELETE" }),
+  systemUsage: () => request<SystemUsage>("/admin/system-usage"),
+  overview: () =>
+    request<{ users: number; classes: number; live_classes: number }>("/admin/overview"),
   adminUsers: () => request<User[]>("/admin/users"),
   adminClasses: () => request<Klass[]>("/admin/classes"),
-  adminRooms: () => request<{ name: string; participants: number }[]>("/admin/livekit/rooms"),
+  livekitProviders: () => request<LiveKitUsage[]>("/admin/livekit/providers"),
+  addLiveKitProvider: (
+    body: LiveKitConfiguration & { url: string; api_key: string; api_secret: string },
+  ) =>
+    request<LiveKitProvider>("/admin/livekit/providers", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateLiveKitProvider: (
+    id: string,
+    body: LiveKitConfiguration & { enabled: boolean; api_key?: string; api_secret?: string },
+  ) =>
+    request<LiveKitProvider>(`/admin/livekit/providers/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
 };
 
 export function formatWhen(iso: string): string {

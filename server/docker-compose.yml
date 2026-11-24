@@ -52,12 +52,28 @@ services:
       redis: { condition: service_started }
       livekit: { condition: service_started }
     mem_limit: 2g
-    cpus: "1.2"
+    cpus: "1.75"
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+
+  slide-converter:
+    build: ./slide-converter
+    image: gradroom-slide-converter:1.0.0
+    restart: unless-stopped
+    networks: [slide-conversion]
+    read_only: true
+    tmpfs:
+      - /tmp:size=160m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    cpus: "1.0"
+    pids_limit: 96
     logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
 
   api:
     build: ./api
     image: gradroom-api:1.0.0
+    networks: [default, slide-conversion]
     restart: unless-stopped
     environment:
       DATABASE_URL: postgresql+psycopg://gradroom:${POSTGRES_PASSWORD}@db:5432/gradroom
@@ -69,6 +85,11 @@ services:
       EGRESS_OUT_DIR: /out
       RECORDINGS_DIR: /recordings/videos
       UPLOADS_DIR: /uploads
+      SLIDE_CONVERTER_URL: http://slide-converter:8080
+      MEDIASOUP_ARCHIVE_SECRET_FILE: /run/chalkline/mediasoup-archive-key
+      MEDIASOUP_DEFAULT_ENABLED: "false"
+      WHATSAPP_WEBHOOK_BASE: ${WHATSAPP_WEBHOOK_BASE:-https://steward.steprotech.com/webhook}
+      WHATSAPP_WEBHOOK_TOKEN: ${WHATSAPP_WEBHOOK_TOKEN:-}
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN}
       COOKIE_SECURE: ${COOKIE_SECURE}
       ADMIN_EMAIL: ${ADMIN_EMAIL}
@@ -77,6 +98,7 @@ services:
     volumes:
       - ./data/recordings:/recordings
       - ./data/uploads:/uploads
+      - ./mediasoup-trial/.archive-key:/run/chalkline/mediasoup-archive-key:ro
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -84,3 +106,8 @@ services:
       livekit: { condition: service_started }
     mem_limit: 768m
     logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+
+
+networks:
+  slide-conversion:
+    internal: true

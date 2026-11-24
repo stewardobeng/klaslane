@@ -1,5 +1,50 @@
-import { describe, expect, it } from "vitest";
-import { formatBytes, relativeTime } from "./api";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api, formatBytes, relativeTime } from "./api";
+
+describe("browser authentication", () => {
+  afterEach(() => {
+    document.cookie = "gr_csrf=; Max-Age=0; Path=/";
+    vi.unstubAllGlobals();
+  });
+
+  it("renews once for concurrent expired requests and retries them", async () => {
+    document.cookie = "gr_csrf=test-csrf; Path=/";
+    let renewed = false;
+    let finishRefresh: (() => void) | undefined;
+    const refreshPending = new Promise<void>((resolve) => {
+      finishRefresh = resolve;
+    });
+    const requests = vi.fn(async (url: string, options: RequestInit) => {
+      if (url.endsWith("/auth/refresh")) {
+        expect(new Headers(options.headers).get("X-CSRF-Token")).toBe("test-csrf");
+        await refreshPending;
+        renewed = true;
+        return Response.json({});
+      }
+      return renewed
+        ? Response.json([])
+        : Response.json({ detail: "Token expired" }, { status: 401 });
+    });
+    vi.stubGlobal("fetch", requests);
+
+    const pending = Promise.all([api.classrooms(), api.classes()]);
+    await vi.waitFor(() => expect(requests).toHaveBeenCalledTimes(3));
+    finishRefresh?.();
+    await expect(pending).resolves.toEqual([[], []]);
+    expect(requests.mock.calls.filter(([url]) => url.endsWith("/auth/refresh"))).toHaveLength(1);
+  });
+
+  it("does not try renewal for a rejected sign-in or an anonymous visitor", async () => {
+    const requests = vi.fn(async () => Response.json({ detail: "Unauthorized" }, { status: 401 }));
+    vi.stubGlobal("fetch", requests);
+    await expect(api.me()).rejects.toMatchObject({ status: 401 });
+    document.cookie = "gr_csrf=test-csrf; Path=/";
+    await expect(
+      api.login({ email: "learner@example.org", password: "invalid-password" }),
+    ).rejects.toMatchObject({ status: 401 });
+    expect(requests).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("formatBytes", () => {
   it("renders em dash for empty values", () => {

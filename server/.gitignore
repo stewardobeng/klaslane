@@ -1,5 +1,6 @@
-node_modules
-.output
-.wrangler
 .env
 data/
+__pycache__/
+livekit/livekit.yaml
+egress/egress.yaml
+mediasoup-trial/.*-key

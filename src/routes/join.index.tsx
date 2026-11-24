@@ -1,23 +1,30 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { ThemeToggle } from "@/components/app/ThemeToggle";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Logo } from "@/components/app/AppShell";
 import { api } from "@/lib/api";
+import { rememberCallPreferences, useCallDisplayName } from "@/lib/call-preferences";
 import { loadSession, saveRoomSession, useSession } from "@/lib/session";
+import { openLobbyInTab, openSessionTab } from "@/lib/session-tab";
 
 export const Route = createFileRoute("/join/")({
-  head: () => ({ meta: [{ title: "Join a class — Chalkline" }] }),
+  head: () => ({ meta: [{ title: "Join a meeting — Chalkline" }] }),
+  validateSearch: (search: Record<string, unknown>) => ({
+    sessionTab: search["sessionTab"] === true ? true : undefined,
+  }),
   component: JoinByCode,
 });
 
 function JoinByCode() {
-  const { user } = useSession();
+  const { user, loading } = useSession();
+  const owner = loading ? undefined : (user?.id ?? null);
   const nav = useNavigate();
+  const { sessionTab } = Route.useSearch();
   const [code, setCode] = useState("");
-  const [name, setName] = useState("");
+  const [name, setName] = useCallDisplayName(owner);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -25,25 +32,28 @@ function JoinByCode() {
     void loadSession();
   }, []);
 
-  useEffect(() => {
-    if (user) setName((prev) => prev || user.name);
-  }, [user]);
-
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (busy || owner === undefined) return;
     setBusy(true);
     setError(null);
+    let tab: Window | undefined;
     try {
-      const join = await api.guestJoin(
+      if (!sessionTab) tab = openSessionTab();
+      const result = await api.guestJoin(
         code.trim().toLowerCase(),
         name.trim() || user?.name || "Guest",
       );
-      saveRoomSession(join.class_id, join);
-      void nav({
-        to: join.status === "admitted" ? "/lobby/$id" : "/room/$id",
-        params: { id: join.class_id },
-      });
+      if (name.trim())
+        rememberCallPreferences(owner, { displayName: result.participant.display_name });
+      const join = { ...result, preferenceOwner: owner };
+      if (tab) openLobbyInTab(tab, join.class_id, join);
+      else {
+        saveRoomSession(join.class_id, join);
+        void nav({ to: "/lobby/$id", params: { id: join.class_id } });
+      }
     } catch (err) {
+      tab?.close();
       setError(err instanceof Error ? err.message : "Could not join with that code");
     } finally {
       setBusy(false);
@@ -51,25 +61,29 @@ function JoinByCode() {
   }
 
   return (
-    <div className="chalk-grid grid min-h-screen place-items-center p-4">
-      <div className="w-full max-w-md rounded-2xl border border-border/60 bg-card p-8 shadow-2xl">
-        <Logo />
-        <span className="mt-6 grid size-11 place-items-center rounded-xl bg-primary/10 text-primary">
-          <KeyRound className="size-5" />
-        </span>
-        <h1 className="mt-4 text-2xl font-bold tracking-tight">Join a class</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Enter the join code your instructor shared. No account needed.
-        </p>
+    <main className="grid min-h-dvh place-items-center p-4">
+      <div className="relative w-full max-w-md rounded-xl border bg-card p-5 sm:p-8">
+        <ThemeToggle className="absolute top-3 right-3 size-9" />
+        <header className="text-center">
+          <div className="flex justify-center">
+            <Logo />
+          </div>
+          <h1 className="mt-6 text-3xl leading-tight font-bold tracking-[-0.045em] wrap-anywhere sm:text-4xl">
+            Join a meeting
+          </h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            Enter the meeting code from your host. No account needed.
+          </p>
+        </header>
         <form onSubmit={submit} className="mt-6 space-y-4">
           <div className="space-y-2">
-            <Label htmlFor="code">Join code</Label>
+            <Label htmlFor="code">Meeting code</Label>
             <Input
               id="code"
               required
               value={code}
               onChange={(e) => setCode(e.target.value)}
-              placeholder="lin-alg-101"
+              placeholder="e.g. 41af-8c2d"
               className="font-mono tracking-wider"
             />
           </div>
@@ -78,29 +92,35 @@ function JoinByCode() {
             <Input
               id="name"
               required
+              disabled={loading}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="How others will see you"
             />
           </div>
           {error && (
-            <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+            <p
+              role="alert"
+              className="rounded-md bg-destructive px-3 py-2 text-sm font-medium text-destructive-foreground"
+            >
               {error}
             </p>
           )}
-          <Button type="submit" className="w-full" disabled={busy}>
+          <Button type="submit" className="h-11 w-full" disabled={busy || loading}>
             {busy ? "Joining…" : "Continue"}
           </Button>
         </form>
         {!user && (
           <p className="mt-5 text-center text-xs text-muted-foreground">
-            Have an invitation link? Open it directly.{" "}
-            <a href="/login" className="font-semibold text-foreground underline underline-offset-4">
+            Joining a classroom?{" "}
+            <Link
+              to="/login"
+              className="font-semibold text-foreground underline underline-offset-4"
+            >
               Sign in
-            </a>
+            </Link>
           </p>
         )}
       </div>
-    </div>
+    </main>
   );
 }

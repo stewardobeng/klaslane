@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { PasswordInput } from "@/components/ui/password-input";
 import { AuthShell } from "./login";
 import { signUp } from "@/lib/session";
 
@@ -51,7 +52,7 @@ function Register() {
 
   return (
     <AuthShell title="Create your account" subtitle="Teach live or join classes from any browser.">
-      <form onSubmit={submit} className="mt-6 space-y-4">
+      <form method="post" onSubmit={submit} className="mt-6 space-y-4">
         <div className="space-y-2">
           <Label htmlFor="name">Full name</Label>
           <Input
@@ -59,16 +60,16 @@ function Register() {
             required
             value={form.name}
             onChange={(e) => set("name", e.target.value)}
-            placeholder="Ama Mensah"
           />
         </div>
         <div className="space-y-2">
           <Label htmlFor="email">Email</Label>
           <Input
             id="email"
+            name="email"
             type="email"
             required
-            autoComplete="email"
+            autoComplete="username"
             value={form.email}
             onChange={(e) => set("email", e.target.value)}
             placeholder="you@school.edu"
@@ -76,9 +77,9 @@ function Register() {
         </div>
         <div className="space-y-2">
           <Label htmlFor="password">Password</Label>
-          <Input
+          <PasswordInput
             id="password"
-            type="password"
+            name="password"
             required
             autoComplete="new-password"
             value={form.password}
@@ -95,10 +96,10 @@ function Register() {
                 type="button"
                 onClick={() => set("role", role)}
                 aria-pressed={form.role === role}
-                className={`rounded-lg border px-3 py-2 text-sm font-medium capitalize transition-colors ${
+                className={`min-h-10 rounded-lg border px-3 py-2 text-sm font-semibold capitalize transition-colors ${
                   form.role === role
-                    ? "border-primary bg-primary/10 text-foreground"
-                    : "border-border text-muted-foreground hover:text-foreground"
+                    ? "border-primary bg-primary text-primary-foreground hover:bg-primary-hover"
+                    : "border-input bg-card text-foreground hover:bg-muted"
                 }`}
               >
                 {role}
@@ -109,12 +110,12 @@ function Register() {
         {error && (
           <p
             role="alert"
-            className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive"
+            className="rounded-md bg-destructive px-3 py-2 text-sm font-medium text-destructive-foreground"
           >
             {error}
           </p>
         )}
-        <Button type="submit" className="w-full" disabled={busy}>
+        <Button type="submit" className="h-11 w-full" disabled={busy}>
           {busy ? "Creating…" : "Create account"}
         </Button>
       </form>

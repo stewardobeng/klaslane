@@ -1,0 +1,6 @@
+[Unit]
+Description=Refresh Chalkline TURN TLS certificate
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/chalkline-sync-turn-tls

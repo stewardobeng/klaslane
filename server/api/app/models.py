@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     Enum,
@@ -16,6 +17,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -81,10 +83,82 @@ class User(Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     role: Mapped[UserRole] = mapped_column(Enum(UserRole, name="user_role"), default=UserRole.student, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    avatar_key: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    whatsapp_phone: Mapped[str | None] = mapped_column(String(16))
+    totp_secret: Mapped[str | None] = mapped_column(Text)
+    totp_pending: Mapped[str | None] = mapped_column(Text)
+    totp_pending_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    totp_last_step: Mapped[int | None] = mapped_column(BigInteger)
+    recovery_hashes: Mapped[list[str] | None] = mapped_column(JSONB)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     hosted_classes: Mapped[list["Class"]] = relationship(back_populates="host")
+
+    @property
+    def avatar_url(self) -> str | None:
+        if self.avatar_key:
+            return f"/api/v1/auth/avatars/{self.id}/{self.avatar_key}"
+        return None
+
+    @property
+    def two_factor_enabled(self) -> bool:
+        return bool(self.totp_secret or self.whatsapp_phone)
+
+    @property
+    def authenticator_enabled(self) -> bool:
+        return bool(self.totp_secret)
+
+    @property
+    def whatsapp_phone_hint(self) -> str | None:
+        if not self.whatsapp_phone:
+            return None
+        return "•••• " + self.whatsapp_phone[-4:]
+
+
+class Classroom(Base):
+    __tablename__ = "classrooms"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    host_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    subject: Mapped[str] = mapped_column(String(120), default="General")
+    description: Mapped[str] = mapped_column(Text, default="")
+    enrollment_code: Mapped[str] = mapped_column(String(24), unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ClassroomMembership(Base):
+    __tablename__ = "classroom_memberships"
+
+    classroom_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("classrooms.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True)
+    status: Mapped[str] = mapped_column(String(12), default="pending")
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ClassroomResource(Base):
+    __tablename__ = "classroom_resources"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    classroom_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("classrooms.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    url: Mapped[str | None] = mapped_column(Text)
+    file_name: Mapped[str | None] = mapped_column(String(255))
+    size_bytes: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class LiveKitProvider(Base):
+    __tablename__ = "livekit_providers"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    url: Mapped[str | None] = mapped_column(String(300), unique=True)
+    credentials: Mapped[str | None] = mapped_column(Text)
+    capacity: Mapped[int] = mapped_column(Integer, nullable=False)
+    room_limit: Mapped[int] = mapped_column(Integer, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 
 class Class(Base):
@@ -95,6 +169,13 @@ class Class(Base):
     subject: Mapped[str] = mapped_column(String(120), default="General", nullable=False)
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     host_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    classroom_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("classrooms.id", ondelete="CASCADE"), index=True)
+    is_meeting: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    allow_guests: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    mediasoup_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    livekit_provider_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("livekit_providers.id"), index=True)
+    livekit_seats: Mapped[int | None] = mapped_column(Integer)
+    livekit_assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     duration_min: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
     join_code: Mapped[str] = mapped_column(String(24), unique=True, nullable=False, index=True)
@@ -107,6 +188,7 @@ class Class(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     host: Mapped[User] = relationship(back_populates="hosted_classes")
+    livekit_provider: Mapped[LiveKitProvider | None] = relationship()
     participants: Mapped[list["ClassParticipant"]] = relationship(back_populates="klass", cascade="all, delete-orphan")
     messages: Mapped[list["ChatMessage"]] = relationship(back_populates="klass", cascade="all, delete-orphan")
 
@@ -123,6 +205,8 @@ class ClassParticipant(Base):
     role: Mapped[ParticipantRole] = mapped_column(Enum(ParticipantRole, name="participant_role"), default=ParticipantRole.student, nullable=False)
     status: Mapped[ParticipantStatus] = mapped_column(Enum(ParticipantStatus, name="participant_status"), default=ParticipantStatus.waiting, nullable=False, index=True)
     can_draw: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    screen_share_status: Mapped[str] = mapped_column(String(12), default="idle", nullable=False)
+    screen_share_track_sid: Mapped[str | None] = mapped_column(String(80), nullable=True)
     identity: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
     joined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -229,6 +313,7 @@ class Recording(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
     class_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("classes.id", ondelete="CASCADE"), nullable=False, index=True)
     egress_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    object_key: Mapped[str | None] = mapped_column(String(500))
     status: Mapped[RecordingStatus] = mapped_column(Enum(RecordingStatus, name="recording_status"), default=RecordingStatus.starting, nullable=False)
     file_name: Mapped[str | None] = mapped_column(String(255))
     size_bytes: Mapped[int | None] = mapped_column(Integer)
@@ -259,3 +344,141 @@ class RefreshToken(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class LoginChallenge(Base):
+    __tablename__ = "login_challenges"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+
+
+
+class WhatsAppCode(Base):
+    __tablename__ = "whatsapp_codes"
+
+    phone: Mapped[str] = mapped_column(String(16), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    purpose: Mapped[str] = mapped_column(String(16), nullable=False)
+    binding: Mapped[str] = mapped_column(String(64), nullable=False)
+    request_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class FirefliesKey(Base):
+    __tablename__ = "fireflies_keys"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    label: Mapped[str] = mapped_column(String(100), nullable=False)
+    owner: Mapped[str] = mapped_column(String(120), nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    secret: Mapped[str] = mapped_column(Text, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    ready_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class FirefliesJob(Base):
+    __tablename__ = "fireflies_jobs"
+
+    recording_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("recordings.id", ondelete="CASCADE"), primary_key=True)
+    key_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("fireflies_keys.id"))
+    state: Mapped[str] = mapped_column(String(20), default="queued", nullable=False)
+    next_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    meeting_id: Mapped[str | None] = mapped_column(String(128))
+    upload: Mapped[str | None] = mapped_column(Text)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    result: Mapped[dict | None] = mapped_column(JSONB)
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class MeetingRequest(Base):
+    __tablename__ = "meeting_requests"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    student_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    classroom_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("classrooms.id", ondelete="CASCADE"))
+    meeting_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("classes.id", ondelete="SET NULL"), unique=True)
+    duration_min: Mapped[int] = mapped_column(Integer)
+    state: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class AttendancePresence(Base):
+    __tablename__ = "attendance_presence"
+
+    class_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("classes.id", ondelete="CASCADE"), primary_key=True)
+    connection_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    student_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AttendanceSettings(Base):
+    __tablename__ = "attendance_settings"
+
+    class_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("classes.id", ondelete="CASCADE"), primary_key=True)
+    rules: Mapped[dict] = mapped_column(JSONB, default=dict)
+    tracking_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    roster: Mapped[list | None] = mapped_column(JSONB)
+    snapshot: Mapped[list | None] = mapped_column(JSONB)
+    snapshot_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Assignment(Base):
+    __tablename__ = "assignments"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    classroom_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("classrooms.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    instructions: Mapped[str] = mapped_column(Text)
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    points: Mapped[int] = mapped_column(Integer)
+    allow_text: Mapped[bool] = mapped_column(Boolean)
+    allow_link: Mapped[bool] = mapped_column(Boolean)
+    allow_files: Mapped[bool] = mapped_column(Boolean)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AssignmentSubmission(Base):
+    __tablename__ = "assignment_submissions"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    assignment_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assignments.id", ondelete="CASCADE"), index=True)
+    student_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    answer: Mapped[str] = mapped_column(Text, default="")
+    link: Mapped[str | None] = mapped_column(String(2083))
+    submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    score: Mapped[int | None] = mapped_column(Integer)
+    feedback: Mapped[str | None] = mapped_column(Text)
+    graded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (UniqueConstraint("assignment_id", "student_id"),)
+
+
+class AssignmentFile(Base):
+    __tablename__ = "assignment_files"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    assignment_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assignments.id", ondelete="CASCADE"), index=True)
+    submission_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assignment_submissions.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    size_bytes: Mapped[int] = mapped_column(Integer)
+
+
+class AssignmentNotice(Base):
+    __tablename__ = "assignment_notices"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    assignment_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assignments.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    actor_name: Mapped[str] = mapped_column(String(160))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -1,4 +1,10 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { AttendanceReport } from "@/components/app/AttendanceReport";
+import { useSession } from "@/lib/session";
+import { openLobbyInTab, openSessionTab } from "@/lib/session-tab";
+import { RecordingTranscription } from "@/components/app/RecordingTranscription";
+import { MobileActions } from "@/components/app/MobileActions";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -10,6 +16,7 @@ import {
   UserCheck,
   UserX,
   Users,
+  Trash2,
   Video,
 } from "lucide-react";
 import { AppShell, RequireUser, StatusPill } from "@/components/app/AppShell";
@@ -28,7 +35,7 @@ export const Route = createFileRoute("/classes/$id")({
   head: () => ({ meta: [{ title: "Class — Chalkline" }] }),
   component: () => (
     <RequireUser>
-      <AppShell>
+      <AppShell active={null}>
         <ClassDetail />
       </AppShell>
     </RequireUser>
@@ -37,10 +44,25 @@ export const Route = createFileRoute("/classes/$id")({
 
 function ClassDetail() {
   const { id } = Route.useParams();
-  const nav = useNavigate();
+  const { user } = useSession();
+  const [restarting, setRestarting] = useState(false);
+  async function restart() {
+    const tab = openSessionTab();
+    setRestarting(true);
+    try {
+      const meeting = await api.restartMeeting(id);
+      openLobbyInTab(tab, meeting.id);
+    } catch (error) {
+      tab?.close();
+      toast.error(error instanceof Error ? error.message : "Could not restart this meeting");
+    } finally {
+      setRestarting(false);
+    }
+  }
   const [klass, setKlass] = useState<Klass | null>(null);
   const [people, setPeople] = useState<Participant[]>([]);
   const [recordings, setRecordings] = useState<Recording[]>([]);
+  const [deletingRecording, setDeletingRecording] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -64,11 +86,26 @@ function ClassDetail() {
     return () => window.clearInterval(t);
   }, [load]);
 
+  async function deleteRecording(recording: Recording) {
+    if (deletingRecording || !window.confirm("Permanently delete this recording?")) return;
+    setDeletingRecording(recording.id);
+    try {
+      await api.deleteRecording(recording.id);
+      setRecordings((current) => current.filter(({ id }) => id !== recording.id));
+      toast.success("Recording deleted");
+      void load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not delete the recording");
+    } finally {
+      setDeletingRecording(null);
+    }
+  }
+
   async function invite() {
     try {
       const res = await api.invite(id);
       await navigator.clipboard.writeText(res.join_url);
-      toast.success("Invite link copied", { description: "Share it with your students." });
+      toast.success("Invite link copied", { description: "Share it with your guests." });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not create an invite");
     }
@@ -107,7 +144,12 @@ function ClassDetail() {
 
   if (error)
     return (
-      <p className="rounded-lg bg-destructive/10 px-4 py-3 text-sm text-destructive">{error}</p>
+      <p
+        role="alert"
+        className="rounded-lg bg-destructive px-4 py-3 text-sm font-medium text-destructive-foreground"
+      >
+        {error}
+      </p>
     );
   if (!klass) return <Skeleton className="h-64 rounded-2xl" />;
 
@@ -118,10 +160,19 @@ function ClassDetail() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start gap-3">
         <div>
+          {klass.classroom_id && (
+            <Link
+              to="/classrooms/$id"
+              params={{ id: klass.classroom_id }}
+              className="mb-2 inline-block text-sm font-medium text-primary hover:underline"
+            >
+              Back to classroom
+            </Link>
+          )}
           <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             {klass.subject}
           </p>
-          <h1 className="mt-1 text-3xl font-bold tracking-tight">{klass.title}</h1>
+          <h1 className="mt-1 text-3xl font-bold tracking-tight wrap-anywhere">{klass.title}</h1>
           <div className="mt-2 flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
             <StatusPill status={klass.status} />
             <span className="inline-flex items-center gap-1.5">
@@ -136,30 +187,49 @@ function ClassDetail() {
           </div>
         </div>
         <div className="ml-auto flex flex-wrap gap-2">
-          <Button variant="outline" onClick={invite}>
-            <Copy className="mr-2 size-4" /> Invite link
-          </Button>
-          {klass.status !== "ended" && (
-            <Button onClick={() => nav({ to: "/room/$id", params: { id } })}>
-              <Video className="mr-2 size-4" />{" "}
-              {klass.status === "live" ? "Rejoin room" : "Start class"}
+          {klass.is_host &&
+            (!klass.classroom_id || klass.allow_guests) &&
+            (klass.status === "scheduled" || klass.status === "live") && (
+              <Button variant="outline" onClick={invite}>
+                <Copy className="mr-2 size-4" /> Copy guest link
+              </Button>
+            )}
+          {klass.is_host && klass.is_meeting && klass.status === "ended" && user?.role !== "student" && (
+            <Button disabled={restarting} onClick={() => void restart()}>Restart meeting</Button>
+          )}
+          {(klass.status === "live" || (klass.is_host && klass.status === "scheduled")) && (
+            <Button asChild>
+              <Link to="/lobby/$id" params={{ id }} target="_blank" rel="noopener">
+                <Video className="mr-2 size-4" />{" "}
+                {klass.status === "live" ? "Join session" : "Start session"}
+              </Link>
             </Button>
           )}
         </div>
       </div>
 
       <div className="grid gap-5 lg:grid-cols-3">
-        <section className="rounded-2xl border border-border/60 bg-card p-5 lg:col-span-2">
-          <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-            About this class
-          </h2>
+        <section className="rounded-2xl border bg-card p-5 lg:col-span-2">
+          <h2 className="text-lg font-bold tracking-tight">About this class</h2>
           <p className="mt-2 text-sm leading-relaxed">
             {klass.description || "No description provided."}
           </p>
           <dl className="mt-5 grid gap-4 sm:grid-cols-3">
             <div>
-              <dt className="text-xs uppercase tracking-wide text-muted-foreground">Join code</dt>
-              <dd className="mt-1 font-mono text-sm font-semibold">{klass.join_code}</dd>
+              <dt className="text-xs uppercase tracking-wide text-muted-foreground">
+                {klass.classroom_id ? "Access" : "Join code"}
+              </dt>
+              <dd className="mt-1 text-sm font-semibold">
+                {klass.classroom_id ? (
+                  klass.allow_guests ? (
+                    "Members and invited guests"
+                  ) : (
+                    "Classroom members"
+                  )
+                ) : (
+                  <span className="font-mono">{klass.join_code}</span>
+                )}
+              </dd>
             </div>
             <div>
               <dt className="text-xs uppercase tracking-wide text-muted-foreground">
@@ -175,7 +245,7 @@ function ClassDetail() {
             </div>
           </dl>
           {klass.status !== "ended" && (
-            <div className="mt-6 flex flex-wrap gap-2 border-t border-border/60 pt-4">
+            <div className="mt-6 flex flex-wrap gap-2 border-t pt-4">
               <Button size="sm" variant="outline" onClick={() => lock(!klass.room_locked)}>
                 <Lock className="mr-2 size-3.5" /> {klass.room_locked ? "Unlock room" : "Lock room"}
               </Button>
@@ -198,10 +268,10 @@ function ClassDetail() {
           )}
         </section>
 
-        <section className="rounded-2xl border border-border/60 bg-card p-5">
-          <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-            Recordings
-          </h2>
+        {klass.is_host && klass.classroom_id && <AttendanceReport classId={id} live={klass.status === "live"} />}
+
+        <section className="rounded-2xl border bg-card p-5">
+          <h2 className="text-lg font-bold tracking-tight">Recordings</h2>
           {recordings.length === 0 && (
             <p className="mt-3 text-sm text-muted-foreground">
               No recordings yet. Start one from inside the room.
@@ -211,24 +281,41 @@ function ClassDetail() {
             {recordings.map((r) => (
               <li
                 key={r.id}
-                className="flex items-center justify-between gap-2 rounded-lg border border-border/50 px-3 py-2 text-sm"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm"
               >
                 <div>
-                  <p className="font-medium capitalize">{r.status}</p>
+                  <StatusPill status={r.status} />
                   <p className="text-xs text-muted-foreground">
                     {formatWhen(r.started_at)} · {formatBytes(r.size_bytes)}
                     {r.duration_sec ? ` · ${Math.round(r.duration_sec / 60)} min` : ""}
                   </p>
                 </div>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  {r.status === "completed" && (
+                    <a
+                      className="text-xs font-semibold underline underline-offset-4"
+                      href={`/api/v1/recordings/${r.id}/file`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Download
+                    </a>
+                  )}
+                  {klass.is_host && (r.status === "completed" || r.status === "failed") && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="destructive"
+                      disabled={deletingRecording !== null}
+                      onClick={() => void deleteRecording(r)}
+                    >
+                      <Trash2 aria-hidden="true" />
+                      {deletingRecording === r.id ? "Deleting…" : "Delete"}
+                    </Button>
+                  )}
+                </div>
                 {r.status === "completed" && (
-                  <a
-                    className="text-xs font-semibold underline underline-offset-4"
-                    href={`/api/v1/recordings/${r.id}/file`}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Download
-                  </a>
+                  <RecordingTranscription recordingId={r.id} canStart={klass.is_host} />
                 )}
               </li>
             ))}
@@ -237,11 +324,11 @@ function ClassDetail() {
       </div>
 
       <div className="grid gap-5 lg:grid-cols-2">
-        <section className="rounded-2xl border border-border/60 bg-card p-5">
-          <h2 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+        <section className="rounded-2xl border bg-card p-5">
+          <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight">
             <Radio className="size-4" /> Waiting room
             {waiting.length > 0 && (
-              <span className="rounded-full bg-warning/20 px-2 py-0.5 text-xs text-warning">
+              <span className="rounded-md bg-warning px-2 py-1 text-xs font-semibold text-white">
                 {waiting.length}
               </span>
             )}
@@ -251,12 +338,13 @@ function ClassDetail() {
           )}
           <ul className="mt-3 space-y-2">
             {waiting.map((p) => (
-              <li
-                key={p.id}
-                className="flex items-center gap-2 rounded-lg border border-border/50 px-3 py-2"
-              >
-                <span className="text-sm font-medium">{p.display_name}</span>
-                <div className="ml-auto flex gap-1">
+              <li key={p.id} className="flex items-center gap-2 rounded-lg border px-3 py-2">
+                <span className="min-w-0 flex-1 text-sm font-medium wrap-anywhere">{p.display_name}</span>
+                <MobileActions label={`Actions for ${p.display_name}`}>
+                  <DropdownMenuItem onSelect={() => void moderate(p.id, "admit")}>Admit</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void moderate(p.id, "deny")}>Deny</DropdownMenuItem>
+                </MobileActions>
+                <div className="ml-auto hidden gap-1 sm:flex">
                   <Button size="sm" variant="ghost" onClick={() => moderate(p.id, "admit")}>
                     <UserCheck className="mr-1 size-3.5" /> Admit
                   </Button>
@@ -269,24 +357,27 @@ function ClassDetail() {
           </ul>
         </section>
 
-        <section className="rounded-2xl border border-border/60 bg-card p-5">
-          <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-            In the room
-          </h2>
+        <section className="rounded-2xl border bg-card p-5">
+          <h2 className="text-lg font-bold tracking-tight">In the room</h2>
           {admitted.length === 0 && (
             <p className="mt-3 text-sm text-muted-foreground">No one has joined yet.</p>
           )}
           <ul className="mt-3 space-y-2">
             {admitted.map((p) => (
-              <li
-                key={p.id}
-                className="flex items-center gap-2 rounded-lg border border-border/50 px-3 py-2"
-              >
-                <span className="text-sm font-medium">{p.display_name}</span>
+              <li key={p.id} className="flex items-center gap-2 rounded-lg border px-3 py-2">
+                <span className="min-w-0 flex-1 text-sm font-medium wrap-anywhere">{p.display_name}</span>
                 <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-semibold uppercase text-muted-foreground">
                   {p.role}
                 </span>
-                <div className="ml-auto flex gap-1">
+                <MobileActions label={`Actions for ${p.display_name}`}>
+                  <DropdownMenuItem onSelect={() => void moderate(p.id, "draw")}>
+                    {p.can_draw ? "Revoke draw" : "Allow draw"}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem className="text-destructive" onSelect={() => void moderate(p.id, "remove")}>
+                    Remove
+                  </DropdownMenuItem>
+                </MobileActions>
+                <div className="ml-auto hidden gap-1 sm:flex">
                   <Button size="sm" variant="ghost" onClick={() => moderate(p.id, "draw")}>
                     {p.can_draw ? "Revoke draw" : "Allow draw"}
                   </Button>
@@ -305,6 +396,8 @@ function ClassDetail() {
         <Link
           to="/lobby/$id"
           params={{ id }}
+          target="_blank"
+          rel="noopener"
           className="font-semibold text-foreground underline underline-offset-4"
         >
           Open the pre-join lobby

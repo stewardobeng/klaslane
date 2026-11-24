@@ -16,6 +16,7 @@ export type RealtimeEvent =
   | { type: "chat_deleted"; message_id: string }
   | { type: "wb_stroke"; page_index: number; stroke: unknown; by: string }
   | { type: "wb_clear"; page_index: number }
+  | { type: "wb_page"; page_index: number }
   | { type: "hands"; hands: HandEntry[] }
   | { type: "reaction"; emoji: string; display_name: string }
   | { type: "waiting"; message: string }
@@ -37,6 +38,8 @@ export type RealtimeEvent =
     }
   | { type: "room_lock"; locked: boolean }
   | { type: "mute_all" }
+  | { type: "media_turned_off"; device: "microphone" | "camera" }
+  | { type: "screen_share_changed"; outcome?: "approve" | "deny" | "revoke" | null }
   | { type: "ended" }
   | { type: "error"; code: string };
 
@@ -96,14 +99,19 @@ export class RoomSocket {
   }
 
   send(payload: Record<string, unknown>) {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(payload));
+    if (this.ws?.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify(payload));
+    return true;
   }
 
   chat(text: string) {
-    this.send({ type: "chat", text });
+    return this.send({ type: "chat", text });
   }
   stroke(page: number, stroke: unknown) {
     this.send({ type: "wb_stroke", page_index: page, stroke });
+  }
+  whiteboardPage(page: number) {
+    this.send({ type: "wb_page", page_index: page });
   }
   clearPage(page: number) {
     this.send({ type: "wb_clear", page_index: page });

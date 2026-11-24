@@ -1,0 +1,38 @@
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  background: #000;
+  color: #fff;
+  font: 24px system-ui, sans-serif;
+}
+
+#stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+}
+
+#stage video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+#stage video[data-view="screen"] { object-fit: contain; }
+#stage video[data-pending] { opacity: 0; }
+
+#name-card {
+  max-width: 85%;
+  margin: 0;
+  overflow-wrap: anywhere;
+  text-align: center;
+  font-size: clamp(36px, 4vw, 80px);
+  font-weight: 600;
+}

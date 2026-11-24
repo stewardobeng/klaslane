@@ -1,0 +1,15 @@
+{
+  "name": "chalkline-mediasoup-trial",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "esbuild": "0.27.3",
+    "mediasoup": "3.32.2",
+    "mediasoup-client": "3.26.0",
+    "playwright": "1.65.1"
+  }
+}

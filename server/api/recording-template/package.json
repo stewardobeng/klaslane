@@ -1,0 +1,7 @@
+{
+  "name": "chalkline-recording-template",
+  "private": true,
+  "dependencies": {
+    "livekit-client": "2.24.1"
+  }
+}

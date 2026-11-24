@@ -1,0 +1,5 @@
+FROM coturn/coturn@sha256:a00afb5b4890de4df22bbe70379c6b316685dffee297d53cac1271dcb91fab93
+USER root
+RUN cp /usr/bin/turnserver /usr/local/bin/turnserver-no-cap && chmod 0755 /usr/local/bin/turnserver-no-cap
+USER 65534:65534
+ENTRYPOINT ["/usr/local/bin/turnserver-no-cap"]

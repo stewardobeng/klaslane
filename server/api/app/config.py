@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     jwt_secret: str = "change-me"
     jwt_algorithm: str = "HS256"
     access_token_minutes: int = 20
-    refresh_token_days: int = 14
+    refresh_token_days: int = 365
 
     livekit_url: str = "http://livekit:7880"
     livekit_public_url: str = "wss://gradroom.steprotech.com"
@@ -19,8 +19,14 @@ class Settings(BaseSettings):
     livekit_api_secret: str = ""
 
     egress_out_dir: str = "/out"
+    recording_template_url: str = "http://api:8000/internal/recording/"
     recordings_dir: str = "/recordings"
     uploads_dir: str = "/uploads"
+    slide_converter_url: str = ""
+    mediasoup_archive_secret_file: str = ""
+    mediasoup_default_enabled: bool = False
+    whatsapp_webhook_base: str = "https://steward.steprotech.com/webhook"
+    whatsapp_webhook_token: str = ""
     upload_max_mb: int = 25
     recording_max_minutes: int = 120
 

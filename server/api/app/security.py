@@ -83,12 +83,12 @@ class SlidingWindowLimiter:
         self.window = window_seconds
         self._hits: dict[str, deque[float]] = defaultdict(deque)
 
-    def check(self, key: str) -> None:
+    def check(self, key: str, *, limit: int | None = None) -> None:
         now = time.time()
         bucket = self._hits[key]
         while bucket and now - bucket[0] > self.window:
             bucket.popleft()
-        if len(bucket) >= self.limit:
+        if len(bucket) >= (limit if limit is not None else self.limit):
             retry = int(self.window - (now - bucket[0])) + 1
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -106,5 +106,7 @@ def client_ip(request: Request) -> str:
 
 
 login_limiter = SlidingWindowLimiter(limit=10, window_seconds=300)
+factor_limiter = SlidingWindowLimiter(limit=12, window_seconds=300)
+account_security_limiter = SlidingWindowLimiter(limit=12, window_seconds=300)
 register_limiter = SlidingWindowLimiter(limit=5, window_seconds=600)
 join_limiter = SlidingWindowLimiter(limit=20, window_seconds=300)

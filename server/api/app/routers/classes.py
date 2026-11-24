@@ -1,30 +1,41 @@
 """Class CRUD, join flow, lobby, moderation and LiveKit token minting."""
 from __future__ import annotations
 
+import json
 import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import timedelta
+from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
-from sqlalchemy import func, select
+from fastapi import APIRouter, Header, HTTPException, Query, Request, Response, status
+from livekit.api import TrackSource, TwirpError
+from sqlalchemy import func, or_, select
 
-from .. import livekit_svc
+from .attendance import freeze_roster, start_tracking
+from .meeting_requests import claim, finish_permission
+
+from .. import livekit_pool, livekit_svc, screen_sharing
+from ..avatars import avatar_response
 from ..config import settings
+from ..livekit_connection import class_connection
 from ..deps import (
     CurrentUser,
     DbSession,
     OptionalUser,
     audit,
     can_manage,
+    classroom_status,
     get_class_for_read,
     get_managed_class,
-    host_participant_role,
+    valid_invitation,
 )
 from ..models import (
     Class,
     ClassParticipant,
     ClassStatus,
+    ClassroomMembership,
     Invitation,
+    MeetingRequest,
     ParticipantRole,
     ParticipantStatus,
     User,
@@ -40,10 +51,12 @@ from ..schemas import (
     JoinIn,
     JoinOut,
     LiveKitTokenOut,
+    MeetingCreateIn,
+    ParticipantNameIn,
     ParticipantOut,
 )
-from ..security import create_access_token, client_ip, join_limiter
-from ..tokens import ParticipantContext, create_participant_token
+from ..security import client_ip, join_limiter
+from ..tokens import PARTICIPANT_TTL_HOURS, ParticipantContext, create_participant_token, resolve_participant
 from ..ws import hub
 
 router = APIRouter(prefix="/classes", tags=["classes"])
@@ -71,6 +84,8 @@ def _to_out(db, klass: Class, user: User | None) -> ClassOut:
     out.host_name = hosts.name if hosts else None
     out.participant_count = int(count or 0)
     out.is_host = bool(user and can_manage(user, klass))
+    if klass.classroom_id:
+        out.join_code = ""
     return out
 
 
@@ -88,12 +103,18 @@ def list_classes(user: CurrentUser, db: DbSession, scope: str = Query("mine", pa
     elif user.role == UserRole.instructor:
         q = q.where(Class.host_id == user.id)
     else:
-        q = q.join(ClassParticipant, ClassParticipant.class_id == Class.id).where(
+        attended = select(ClassParticipant.id).where(
+            ClassParticipant.class_id == Class.id,
             ClassParticipant.user_id == user.id,
-            ClassParticipant.status.in_([ParticipantStatus.admitted, ParticipantStatus.waiting]),
-        )
+            ClassParticipant.status.in_([ParticipantStatus.admitted, ParticipantStatus.waiting, ParticipantStatus.left]),
+        ).exists()
+        q = q.where(or_(Class.host_id == user.id, attended))
 
-    now = utcnow()
+    if user.role != UserRole.admin:
+        approved = select(ClassroomMembership.classroom_id).where(
+            ClassroomMembership.user_id == user.id, ClassroomMembership.status == "approved"
+        )
+        q = q.where(or_(Class.classroom_id.is_(None), Class.host_id == user.id, Class.classroom_id.in_(approved)))
     if scope == "upcoming":
         q = q.where(Class.status.in_([ClassStatus.scheduled, ClassStatus.live]))
     elif scope == "past":
@@ -108,6 +129,7 @@ def create_class(payload: ClassCreateIn, user: CurrentUser, db: DbSession) -> Cl
     if user.role == UserRole.student:
         raise HTTPException(status_code=403, detail="Only instructors and admins can create classes")
     klass = Class(
+        mediasoup_enabled=settings.mediasoup_default_enabled,
         title=payload.title.strip(),
         subject=payload.subject.strip() or "General",
         description=payload.description.strip(),
@@ -125,10 +147,60 @@ def create_class(payload: ClassCreateIn, user: CurrentUser, db: DbSession) -> Cl
     return _to_out(db, klass, user)
 
 
+@router.post("/meetings", response_model=ClassOut, status_code=201)
+def create_meeting(payload: MeetingCreateIn, user: CurrentUser, db: DbSession) -> ClassOut:
+    grant = claim(db, user)
+    meeting = Class(
+        mediasoup_enabled=settings.mediasoup_default_enabled,
+        title=payload.title.strip() or "Meeting",
+        subject="Meeting room",
+        host_id=user.id,
+        start_at=utcnow(),
+        join_code=_new_join_code(db),
+        waiting_room=False,
+        is_meeting=True,
+        allow_guests=True,
+        duration_min=grant.duration_min if grant else 60,
+    )
+    db.add(meeting)
+    if grant:
+        db.flush()
+        grant.meeting_id = meeting.id
+        grant.state = "used"
+        grant.expires_at = utcnow() + timedelta(minutes=grant.duration_min)
+    db.commit()
+    return _to_out(db, meeting, user)
+
+
+@router.post("/{class_id}/restart", response_model=ClassOut, status_code=201)
+def restart_meeting(class_id: uuid.UUID, user: CurrentUser, db: DbSession) -> ClassOut:
+    previous = get_managed_class(db, class_id, user)
+    if user.role == UserRole.student or not previous.is_meeting or previous.status != ClassStatus.ended:
+        raise HTTPException(409, "Only an instructor or administrator can restart an ended meeting")
+    meeting = Class(
+        title=previous.title, subject=previous.subject, description=previous.description,
+        host_id=user.id, start_at=utcnow(), duration_min=previous.duration_min,
+        join_code=_new_join_code(db), waiting_room=previous.waiting_room,
+        is_meeting=True, allow_guests=previous.allow_guests, status=ClassStatus.scheduled,
+    )
+    db.add(meeting)
+    db.flush()
+    audit(db, "meeting.restarted", actor_id=user.id, class_id=meeting.id, previous_id=str(previous.id))
+    db.commit()
+    return _to_out(db, meeting, user)
+
+
 @router.get("/{class_id}", response_model=ClassOut)
-def get_class(class_id: uuid.UUID, user: OptionalUser, db: DbSession, invite: str | None = None) -> ClassOut:
-    """Class metadata. Anonymous callers must supply the `invite` token from their link."""
-    klass = get_class_for_read(db, class_id, user, invite)
+def get_class(
+    class_id: uuid.UUID, user: OptionalUser, db: DbSession, invite: str | None = None,
+    participant_token: str | None = Header(default=None, alias="X-Participant-Token"),
+) -> ClassOut:
+    if participant_token:
+        _, klass = resolve_participant(db, participant_token)
+        if klass.id != class_id:
+            raise HTTPException(status_code=403, detail="Participant session belongs to a different room")
+    else:
+        klass = get_class_for_read(db, class_id, user, invite)
     return _to_out(db, klass, user)
 
 
@@ -157,6 +229,8 @@ def delete_class(class_id: uuid.UUID, user: CurrentUser, db: DbSession):
 @router.post("/{class_id}/invitations")
 def create_invitation(class_id: uuid.UUID, user: CurrentUser, db: DbSession, email: str | None = None):
     klass = get_managed_class(db, class_id, user)
+    if klass.classroom_id and not klass.allow_guests:
+        raise HTTPException(status_code=403, detail="Guest access is off for this session")
     token = secrets.token_urlsafe(24)
     inv = Invitation(class_id=klass.id, email=email, token=token, role=ParticipantRole.student, created_by=user.id)
     db.add(inv)
@@ -184,7 +258,9 @@ def _upsert_participant(db, klass: Class, user: User | None, display_name: str, 
     existing = db.scalar(
         select(ClassParticipant).where(ClassParticipant.class_id == klass.id, ClassParticipant.identity == identity)
     )
-    needs_admit = klass.waiting_room and role not in HOST_ROLES
+    needs_admit = klass.waiting_room and role not in HOST_ROLES and (
+        not klass.classroom_id or role == ParticipantRole.guest
+    )
     if existing:
         existing.display_name = display_name
         existing.role = role
@@ -211,12 +287,20 @@ def _upsert_participant(db, klass: Class, user: User | None, display_name: str, 
     return participant
 
 
-def _join_payload(participant: ClassParticipant, klass: Class, is_host: bool) -> JoinOut:
+def _participant_metadata(db: DbSession, participant: ClassParticipant) -> str:
+    metadata = {"role": participant.role.value, "participant_id": str(participant.id)}
+    account = db.get(User, participant.user_id) if participant.user_id else None
+    if account and account.is_active and account.avatar_key:
+        metadata["avatar_version"] = str(account.avatar_key)
+    return json.dumps(metadata)
+
+
+def _join_payload(db: DbSession, participant: ClassParticipant, klass: Class, is_host: bool) -> JoinOut:
     admitted = participant.status == ParticipantStatus.admitted
-    token = create_participant_token(participant, klass.id)
     lk_token = None
     lk_url = None
-    if admitted:
+    if admitted and not klass.mediasoup_enabled:
+        connection = class_connection(klass)
         can_publish = is_host or klass.status == ClassStatus.live
         lk_token = livekit_svc.build_token(
             identity=participant.identity,
@@ -225,116 +309,294 @@ def _join_payload(participant: ClassParticipant, klass: Class, is_host: bool) ->
             can_publish=can_publish,
             can_subscribe=True,
             room_admin=is_host,
-            metadata=f'{{"role":"{participant.role.value}","participant_id":"{participant.id}"}}',
+            can_publish_sources=None if participant.user_id == klass.host_id else ["camera", "microphone"],
+            metadata=_participant_metadata(db, participant),
+            connection=connection,
         )
-        lk_url = settings.livekit_public_url
+        lk_url = connection.public_url
     return JoinOut(
         participant=ParticipantOut.model_validate(participant),
         class_id=klass.id,
         status=participant.status.value,
         livekit_url=lk_url,
         livekit_token=lk_token,
+        mediasoup_enabled=klass.mediasoup_enabled,
         is_host=is_host,
         can_draw=participant.can_draw or is_host,
         waiting_room=klass.waiting_room,
-    ).model_copy(update={"participant": ParticipantOut.model_validate(participant)})
+        participant_token=create_participant_token(participant, klass.id),
+    )
+
+
+def _check_joinable(klass: Class, is_host: bool = False) -> None:
+    label = "Meeting" if klass.is_meeting else "Session"
+    if klass.status in (ClassStatus.ended, ClassStatus.cancelled):
+        raise HTTPException(status_code=409, detail=f"{label} has ended")
+    if not is_host and (klass.classroom_id or klass.is_meeting) and klass.status != ClassStatus.live:
+        raise HTTPException(status_code=409, detail=f"{label} has not started yet")
+    if not is_host and klass.room_locked:
+        raise HTTPException(status_code=403, detail="The host has locked this room")
+
+
+def _guest_cookie_name(class_id: uuid.UUID, user: User | None) -> str:
+    owner = user.id.hex if user else "guest"
+    return f"gr_visit_{class_id.hex}_{owner}"
+
+
+def _previous_guest(
+    db: DbSession, class_id: uuid.UUID, user: User | None, request: Request, *, enforce_admission: bool = False,
+) -> ClassParticipant | None:
+    token = request.cookies.get(_guest_cookie_name(class_id, user))
+    if not token:
+        return None
+    try:
+        participant, klass = resolve_participant(db, token)
+    except HTTPException as exc:
+        if enforce_admission and exc.status_code == 403:
+            raise
+        return None
+    if klass.id == class_id and participant.role == ParticipantRole.guest:
+        return participant
+    return None
+
+
+async def _guest_participant(
+    db: DbSession, klass: Class, name: str, user: User | None, request: Request, response: Response,
+    invitation: Invitation | None = None,
+) -> JoinOut:
+    _check_joinable(klass)
+    participant = _previous_guest(db, klass.id, user, request, enforce_admission=True)
+    if not klass.waiting_room and not klass.mediasoup_enabled:
+        await livekit_pool.assign_room(db, klass)
+    if participant:
+        participant.display_name = name.strip() or participant.display_name
+        participant.last_seen_at = utcnow()
+    else:
+        participant = _upsert_participant(db, klass, None, name.strip(), ParticipantRole.guest)
+    if invitation:
+        invitation.accepted_at = utcnow()
+    audit(db, "class.guest_join", class_id=klass.id, status=participant.status.value)
+    db.commit()
+    joined = _join_payload(db, participant, klass, False)
+    if joined.participant_token:
+        response.set_cookie(
+            _guest_cookie_name(klass.id, user), joined.participant_token,
+            max_age=PARTICIPANT_TTL_HOURS * 3600, path="/api/v1/classes",
+            secure=settings.cookie_secure, httponly=True, samesite="lax",
+        )
+    return joined
 
 
 @router.post("/join-guest", response_model=JoinOut)
-def guest_join(payload: GuestJoinIn, db: DbSession, request: Request) -> JoinOut:
-    """Join by class code without an account.
-
-    Registered on a static path: `/classes/guest/join` collides with `/{class_id}/join`,
-    which then tries to parse "guest" as a UUID and answers 422.
-    """
-    join_limiter.check(f"guest:{client_ip(request)}")
-    klass = db.scalar(select(Class).where(Class.join_code == payload.code.strip()))
+async def guest_join(payload: GuestJoinIn, user: OptionalUser, db: DbSession, request: Request, response: Response) -> JoinOut:
+    """Open meetings and rooms created before classrooms shipped can use a code."""
+    ip = client_ip(request)
+    klass = db.scalar(select(Class).where(Class.join_code == payload.code.strip().lower(), Class.classroom_id.is_(None)))
     if not klass:
-        raise HTTPException(status_code=404, detail="No class matches that join code")
-    if klass.status == ClassStatus.ended:
-        raise HTTPException(status_code=409, detail="This class has ended")
-    if klass.room_locked:
-        raise HTTPException(status_code=403, detail="The host has locked this room")
-    participant = _upsert_participant(db, klass, None, payload.display_name.strip(), ParticipantRole.guest)
-    audit(db, "class.guest_join", class_id=klass.id, status=participant.status.value)
-    out = _join_payload(participant, klass, False)
-    out.participant_token = create_participant_token(participant, klass.id)  # type: ignore[attr-defined]
-    return out
+        join_limiter.check(f"guest:{ip}")
+        raise HTTPException(status_code=404, detail="No meeting matches that code")
+    join_limiter.check(f"guest:{klass.id}:{ip}", limit=max(20, 2 * (klass.livekit_seats or 30)))
+    if user and klass.is_meeting:
+        return await join_class(klass.id, JoinIn(display_name=payload.display_name), user, db, request, response)
+    return await _guest_participant(db, klass, payload.display_name, user, request, response)
 
 
 @router.post("/join-invite", response_model=JoinOut)
-def join_by_invite(payload: InviteJoinIn, db: DbSession, request: Request) -> JoinOut:
-    """Accept an invitation link as a guest, without an account.
-
-    The invite link is what hosts hand out, so it must work for people who have never
-    signed up. Signed-in visitors use POST /{class_id}/join with the same token instead.
-    """
-    join_limiter.check(f"invite:{client_ip(request)}")
-    invite = db.scalar(select(Invitation).where(Invitation.token == payload.invite_token.strip()))
-    if not invite:
-        raise HTTPException(status_code=404, detail="This invitation link is not valid")
-    klass = db.get(Class, invite.class_id)
-    if not klass:
-        raise HTTPException(status_code=404, detail="Class not found")
-    if klass.status == ClassStatus.ended:
-        raise HTTPException(status_code=409, detail="This class has already ended")
-    if klass.room_locked:
-        raise HTTPException(status_code=403, detail="The host has locked this room")
-    if invite.expires_at and invite.expires_at < utcnow():
-        raise HTTPException(status_code=410, detail="This invitation link has expired")
-
-    participant = _upsert_participant(db, klass, None, payload.display_name.strip(), ParticipantRole.guest)
-    invite.accepted_at = utcnow()
-    audit(db, "class.invite_join", class_id=klass.id, status=participant.status.value)
-    db.commit()
-    out = _join_payload(participant, klass, False)
-    out.participant_token = create_participant_token(participant, klass.id)  # type: ignore[attr-defined]
-    return out
+async def join_by_invite(payload: InviteJoinIn, user: OptionalUser, db: DbSession, request: Request, response: Response) -> JoinOut:
+    ip = client_ip(request)
+    token = payload.invite_token.strip()
+    klass = db.scalar(select(Class).join(Invitation, Invitation.class_id == Class.id).where(Invitation.token == token))
+    invitation = valid_invitation(db, klass, token) if klass else None
+    if not klass or not invitation:
+        join_limiter.check(f"invite:{ip}")
+        raise HTTPException(status_code=403, detail="This guest link is unavailable or expired")
+    join_limiter.check(f"invite:{klass.id}:{ip}", limit=max(20, 2 * (klass.livekit_seats or 30)))
+    return await _guest_participant(db, klass, payload.display_name, user, request, response, invitation)
 
 
 @router.post("/{class_id}/join", response_model=JoinOut)
-async def join_class(class_id: uuid.UUID, payload: JoinIn, user: CurrentUser, db: DbSession, request: Request) -> JoinOut:
-    join_limiter.check(f"join:{client_ip(request)}")
-    klass = db.get(Class, class_id)
+async def join_class(
+    class_id: uuid.UUID, payload: JoinIn, user: CurrentUser, db: DbSession, request: Request, response: Response,
+) -> JoinOut:
+    join_limiter.check(f"join:{user.id}")
+    klass = db.scalar(select(Class).where(Class.id == class_id).with_for_update())
     if not klass:
         raise HTTPException(status_code=404, detail="Class not found")
-    if klass.status == ClassStatus.ended:
-        raise HTTPException(status_code=409, detail="This class has ended")
-    if klass.room_locked and not can_manage(user, klass):
-        raise HTTPException(status_code=403, detail="The host has locked this room")
-
-    role = host_participant_role(user) if can_manage(user, klass) else (
-        ParticipantRole.instructor if user.role == UserRole.instructor else ParticipantRole.student
-    )
-    if payload.invite_token:
-        inv = db.scalar(select(Invitation).where(Invitation.token == payload.invite_token, Invitation.class_id == klass.id))
-        if not inv:
-            raise HTTPException(status_code=403, detail="Invitation link is invalid for this class")
-        inv.accepted_at = utcnow()
-
-    participant = _upsert_participant(db, klass, user, payload.display_name.strip(), role)
     is_host = can_manage(user, klass)
+    if klass.classroom_id and not is_host and classroom_status(db, klass.classroom_id, user.id) != "approved":
+        invitation = valid_invitation(db, klass, payload.invite_token)
+        if invitation:
+            return await _guest_participant(db, klass, payload.display_name, user, request, response, invitation)
+        raise HTTPException(status_code=403, detail="Only approved classroom members can join this session")
+    _check_joinable(klass, is_host)
+    grant = db.scalar(select(MeetingRequest).where(MeetingRequest.meeting_id == class_id))
+    if grant and (grant.state != "used" or grant.expires_at <= utcnow()):
+        raise HTTPException(409, "Meeting permission has ended")
+    if klass.is_meeting and klass.status == ClassStatus.scheduled and not grant:
+        owner = db.get(User, klass.host_id)
+        if owner and owner.role == UserRole.student:
+            raise HTTPException(403, "Student meetings require a new approved request")
+    if payload.invite_token and not klass.classroom_id:
+        invitation = valid_invitation(db, klass, payload.invite_token)
+        if not invitation:
+            raise HTTPException(status_code=403, detail="This guest link is unavailable or expired")
+        invitation.accepted_at = utcnow()
+
+    if not klass.mediasoup_enabled and (is_host or not klass.waiting_room):
+        await livekit_pool.assign_room(db, klass)
+    role = ParticipantRole.host if is_host else ParticipantRole.student
     if is_host and klass.status == ClassStatus.scheduled:
         klass.status = ClassStatus.live
         klass.started_at = utcnow()
-        db.commit()
-    if is_host:
-        await livekit_svc.ensure_room(livekit_svc.room_name(str(klass.id)))
+    if is_host and klass.status == ClassStatus.live:
+        start_tracking(db, klass)
+    participant = _upsert_participant(db, klass, user, payload.display_name.strip(), role)
     audit(db, "class.join", actor_id=user.id, class_id=klass.id, status=participant.status.value)
-    out = _join_payload(participant, klass, is_host)
-    out.participant_token = create_participant_token(participant, klass.id)  # type: ignore[attr-defined]
-    return out
+    db.commit()
+    return _join_payload(db, participant, klass, is_host)
 
 
 @router.get("/{class_id}/me", response_model=JoinOut)
-def my_state(class_id: uuid.UUID, ctx: ParticipantContext):
+def my_state(class_id: uuid.UUID, ctx: ParticipantContext, db: DbSession):
     participant, klass = ctx
-    is_host = participant.role in HOST_ROLES
-    if participant.status == ParticipantStatus.admitted:
-        participant.last_seen_at = utcnow()
-    out = _join_payload(participant, klass, is_host)
-    out.participant_token = create_participant_token(participant, klass.id)  # type: ignore[attr-defined]
-    return out
+    return _join_payload(db, participant, klass, participant.role in HOST_ROLES)
+
+
+@router.get("/{class_id}/resume", response_model=JoinOut | None)
+def resume_class(
+    class_id: uuid.UUID, user: OptionalUser, db: DbSession, request: Request, response: Response,
+    guest: bool = False,
+):
+    response.headers["Cache-Control"] = "no-store"
+    klass = db.get(Class, class_id)
+    if not klass or klass.status != ClassStatus.live:
+        return None
+    is_host = bool(user and not guest and can_manage(user, klass))
+    if klass.room_locked and not is_host:
+        return None
+    if guest:
+        participant = _previous_guest(db, class_id, user, request)
+    elif user and (
+        is_host or not klass.classroom_id or classroom_status(db, klass.classroom_id, user.id) == "approved"
+    ):
+        participant = db.scalar(select(ClassParticipant).where(
+            ClassParticipant.class_id == class_id, ClassParticipant.user_id == user.id,
+        ))
+    else:
+        return None
+    if not participant or participant.status != ParticipantStatus.admitted:
+        return None
+    return _join_payload(db, participant, klass, is_host)
+
+
+@router.patch("/{class_id}/me", response_model=ParticipantOut)
+async def change_display_name(class_id: uuid.UUID, payload: ParticipantNameIn, ctx: ParticipantContext, db: DbSession):
+    participant, klass = ctx
+    name = payload.display_name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="Enter a display name")
+    if participant.status != ParticipantStatus.admitted or klass.status != ClassStatus.live:
+        raise HTTPException(status_code=409, detail="Join the live session before changing your name")
+    if not klass.mediasoup_enabled:
+        try:
+            await livekit_svc.rename_participant(livekit_svc.room_name(str(klass.id)), participant.identity, name, class_connection(klass))
+        except TwirpError as exc:
+            raise HTTPException(status_code=502, detail="Could not update the name in the live session") from exc
+    participant.display_name = name
+    db.commit()
+    await hub.rename_peer(str(class_id), str(participant.id), name)
+    return ParticipantOut.model_validate(participant)
+
+
+@router.get("/{class_id}/screen-share")
+def screen_share_state(class_id: uuid.UUID, ctx: ParticipantContext, db: DbSession):
+    participant, klass = ctx
+    owner = participant.user_id == klass.host_id
+    queue = []
+    if owner:
+        rows = db.scalars(
+            select(ClassParticipant).where(
+                ClassParticipant.class_id == klass.id,
+                ClassParticipant.status == ParticipantStatus.admitted,
+                ClassParticipant.screen_share_status != "idle",
+            ).order_by(ClassParticipant.last_seen_at)
+        )
+        queue = [
+            {
+                "id": row.id,
+                "identity": row.identity,
+                "name": row.display_name,
+                "status": row.screen_share_status,
+            }
+            for row in rows
+        ]
+    return {"status": participant.screen_share_status, "queue": queue, "is_owner": owner}
+
+
+@router.post("/{class_id}/screen-share/{action}")
+async def change_own_screen_share(
+    class_id: uuid.UUID, action: Literal["request", "release"], ctx: ParticipantContext, db: DbSession,
+    track_sid: str | None = None,
+):
+    participant, klass = ctx
+    async with screen_sharing.participant_lock(participant.id):
+        db.refresh(participant)
+        if participant.status != ParticipantStatus.admitted or klass.status != ClassStatus.live:
+            raise HTTPException(status_code=409, detail="Join the live session before sharing")
+        if participant.user_id == klass.host_id:
+            return {"status": "idle"}
+        if track_sid and action == "release" and participant.screen_share_track_sid != track_sid:
+            return {"status": participant.screen_share_status}
+        if action == "request":
+            if participant.screen_share_status != "idle":
+                return {"status": participant.screen_share_status}
+            participant.screen_share_status = "requested"
+            participant.last_seen_at = utcnow()
+        elif participant.screen_share_status == "approved":
+            await screen_sharing.revoke(participant)
+        else:
+            participant.screen_share_status = "idle"
+        db.commit()
+        await screen_sharing.notify(participant)
+        return {"status": participant.screen_share_status}
+
+
+@router.post("/{class_id}/participants/{participant_id}/screen-share/{action}")
+async def decide_screen_share(
+    class_id: uuid.UUID, participant_id: uuid.UUID, action: Literal["approve", "deny", "revoke"],
+    user: CurrentUser, db: DbSession,
+):
+    klass = get_managed_class(db, class_id, user)
+    if klass.host_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the room host can grant screen sharing")
+    participant = db.get(ClassParticipant, participant_id)
+    if not participant or participant.class_id != klass.id or participant.user_id == klass.host_id:
+        raise HTTPException(status_code=404, detail="Participant not found")
+    async with screen_sharing.participant_lock(participant.id):
+        db.refresh(participant)
+        if participant.status != ParticipantStatus.admitted or klass.status != ClassStatus.live:
+            raise HTTPException(status_code=409, detail="The participant is no longer in the live session")
+        expected = "approved" if action == "revoke" else "requested"
+        if participant.screen_share_status != expected:
+            raise HTTPException(status_code=409, detail="This screen-share request has already changed")
+        try:
+            if action == "approve":
+                await livekit_svc.set_screen_share(livekit_svc.room_name(str(klass.id)), participant.identity, True, class_connection(klass))
+                participant.screen_share_status = "approved"
+            elif action == "revoke":
+                await screen_sharing.revoke(participant)
+            else:
+                participant.screen_share_status = "idle"
+        except TwirpError as exc:
+            if exc.code == "not_found":
+                participant.screen_share_status = "idle"
+                db.commit()
+                await screen_sharing.notify(participant)
+                raise HTTPException(status_code=409, detail="The participant has left the call") from exc
+            raise HTTPException(status_code=502, detail="Could not update screen sharing") from exc
+        db.commit()
+        await screen_sharing.notify(participant, action)
+        return {"status": participant.screen_share_status}
 
 
 @router.get("/{class_id}/participants", response_model=list[ParticipantOut])
@@ -348,6 +610,27 @@ def list_participants(class_id: uuid.UUID, user: CurrentUser, db: DbSession):
     return [ParticipantOut.model_validate(p) for p in rows]
 
 
+@router.get("/{class_id}/participants/{participant_id}/avatar/{version}", response_class=Response)
+def participant_avatar(
+    class_id: uuid.UUID, participant_id: uuid.UUID, version: uuid.UUID, ctx: ParticipantContext, db: DbSession,
+) -> Response:
+    viewer, klass = ctx
+    if viewer.status != ParticipantStatus.admitted or klass.status != ClassStatus.live:
+        raise HTTPException(status_code=403, detail="Join the live session to see participant photos.")
+    account = db.scalar(
+        select(User).join(ClassParticipant, ClassParticipant.user_id == User.id).where(
+            ClassParticipant.id == participant_id,
+            ClassParticipant.class_id == class_id,
+            ClassParticipant.status == ParticipantStatus.admitted,
+            User.avatar_key == version,
+            User.is_active.is_(True),
+        )
+    )
+    if not account:
+        raise HTTPException(status_code=404, detail="Photo not found.")
+    return avatar_response(account.id, version)
+
+
 @router.post("/{class_id}/participants/{participant_id}/{action}", response_model=JoinOut | dict)
 async def moderate_participant(
     class_id: uuid.UUID, participant_id: uuid.UUID, action: str, user: CurrentUser, db: DbSession
@@ -358,11 +641,27 @@ async def moderate_participant(
         raise HTTPException(status_code=404, detail="Participant not found")
     room = livekit_svc.room_name(str(klass.id))
 
+    if action in ("mute", "camera-off"):
+        if klass.host_id != user.id:
+            raise HTTPException(status_code=403, detail="Only the room host can turn off participant media")
+        if participant.user_id == user.id or participant.status != ParticipantStatus.admitted or klass.status != ClassStatus.live:
+            raise HTTPException(status_code=409, detail="Choose another participant in the live session")
+        source = TrackSource.MICROPHONE if action == "mute" else TrackSource.CAMERA
+        if not klass.mediasoup_enabled:
+            try:
+                await livekit_svc.turn_off_media(room, participant.identity, source, class_connection(klass))
+            except TwirpError as exc:
+                raise HTTPException(status_code=409 if exc.code == "not_found" else 502, detail="Could not turn off the participant’s device") from exc
+        await hub.send_to(str(klass.id), str(participant.id), {"type": "media_turned_off", "device": "microphone" if action == "mute" else "camera"})
+        audit(db, f"participant.{action}", actor_id=user.id, class_id=klass.id, participant=str(participant.id))
+        db.commit()
+        return {"ok": True}
     if action == "admit":
+        if not klass.mediasoup_enabled:
+            await livekit_pool.assign_room(db, klass)
         participant.status = ParticipantStatus.admitted
         participant.joined_at = utcnow()
         db.commit()
-        await livekit_svc.ensure_room(room)
         await hub.send_to(str(klass.id), str(participant.id), {"type": "admit", "class_id": str(klass.id)})
         audit(db, "participant.admitted", actor_id=user.id, class_id=klass.id, participant=str(participant.id))
         return {"status": "admitted"}
@@ -375,7 +674,8 @@ async def moderate_participant(
     if action == "remove":
         participant.status = ParticipantStatus.removed
         db.commit()
-        await livekit_svc.remove_participant(room, participant.identity)
+        if not klass.mediasoup_enabled:
+            await livekit_svc.remove_participant(room, participant.identity, class_connection(klass))
         await hub.broadcast(str(klass.id), {"type": "removed", "participant_id": str(participant.id)})
         audit(db, "participant.removed", actor_id=user.id, class_id=klass.id, participant=str(participant.id))
         return {"status": "removed"}
@@ -403,7 +703,8 @@ async def lock_room(class_id: uuid.UUID, user: CurrentUser, db: DbSession, locke
 @router.post("/{class_id}/mute-all")
 async def mute_all(class_id: uuid.UUID, user: CurrentUser, db: DbSession):
     klass = get_managed_class(db, class_id, user)
-    await livekit_svc.mute_all(livekit_svc.room_name(str(klass.id)))
+    if not klass.mediasoup_enabled:
+        await livekit_svc.mute_all(livekit_svc.room_name(str(klass.id)), class_connection(klass))
     await hub.broadcast(str(klass.id), {"type": "mute_all"})
     audit(db, "class.mute_all", actor_id=user.id, class_id=klass.id)
     return {"ok": True}
@@ -412,26 +713,40 @@ async def mute_all(class_id: uuid.UUID, user: CurrentUser, db: DbSession):
 @router.post("/{class_id}/end")
 async def end_class(class_id: uuid.UUID, user: CurrentUser, db: DbSession):
     klass = get_managed_class(db, class_id, user)
+    finish_permission(db, klass.id)
+    audit(db, "class.ended", actor_id=user.id, class_id=klass.id)
+    await close_class(db, klass)
+    return {"status": "ended"}
+
+
+async def close_class(db, klass: Class):
+    freeze_roster(db, klass)
     room = livekit_svc.room_name(str(klass.id))
     klass.status = ClassStatus.ended
     klass.ended_at = utcnow()
     db.commit()
     await hub.broadcast(str(klass.id), {"type": "ended"})
-    await livekit_svc.delete_room(room)
-    audit(db, "class.ended", actor_id=user.id, class_id=klass.id)
-    return {"status": "ended"}
+    if not klass.mediasoup_enabled:
+        await livekit_svc.delete_room(room, class_connection(klass))
 
 
 @router.post("/{class_id}/livekit/token", response_model=LiveKitTokenOut)
-def refresh_livekit_token(class_id: uuid.UUID, ctx: ParticipantContext):
+def refresh_livekit_token(class_id: uuid.UUID, ctx: ParticipantContext, db: DbSession):
     participant, klass = ctx
+    if participant.status != ParticipantStatus.admitted or klass.mediasoup_enabled:
+        raise HTTPException(status_code=403, detail="LiveKit access is unavailable for this participant")
     is_host = participant.role in HOST_ROLES
+    can_publish = is_host or klass.status == ClassStatus.live
+    connection = class_connection(klass)
     token = livekit_svc.build_token(
         identity=participant.identity,
         name=participant.display_name,
         room=livekit_svc.room_name(str(klass.id)),
-        can_publish=is_host or klass.status == ClassStatus.live,
+        can_publish=can_publish,
         can_subscribe=True,
         room_admin=is_host,
+        can_publish_sources=None if participant.user_id == klass.host_id else ["camera", "microphone"],
+        metadata=_participant_metadata(db, participant),
+        connection=connection,
     )
-    return LiveKitTokenOut(url=settings.livekit_public_url, token=token, can_publish=True, can_subscribe=True, room_admin=is_host)
+    return LiveKitTokenOut(url=connection.public_url, token=token, can_publish=can_publish, can_subscribe=True, room_admin=is_host)

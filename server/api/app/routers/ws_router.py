@@ -116,6 +116,13 @@ async def room_socket(websocket: WebSocket, class_id: uuid.UUID, pt: str | None 
                     skip=peer.participant_id,
                 )
 
+            elif mtype == "wb_page":
+                page = msg.get("page_index")
+                if peer.role in HOST_ROLES and type(page) is int and 0 <= page <= 50:
+                    await hub.broadcast(
+                        str(class_id), {"type": "wb_page", "page_index": page}, skip=peer.participant_id,
+                    )
+
             elif mtype == "wb_clear":
                 if peer.role not in HOST_ROLES and not peer.can_draw:
                     continue
@@ -159,4 +166,4 @@ async def room_socket(websocket: WebSocket, class_id: uuid.UUID, pt: str | None 
     except Exception as exc:
         log.warning("ws error for %s: %s", peer.participant_id, exc)
     finally:
-        await hub.leave(str(class_id), peer.participant_id)
+        await hub.leave(str(class_id), peer.participant_id, websocket)

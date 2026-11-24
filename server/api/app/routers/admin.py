@@ -1,14 +1,18 @@
 """Admin endpoints and health probes."""
 from __future__ import annotations
 
+import shutil
+import time
 import uuid
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import func, select
 
-from .. import livekit_svc
+from ..config import settings
 from ..deps import AdminUser, DbSession
+from ..livekit_pool import inspect_pool
 from ..models import Class, ClassStatus, Recording, User, UserRole
 from ..schemas import ClassOut, UserOut
 
@@ -38,6 +42,35 @@ def overview(user: AdminUser, db: DbSession):
     }
 
 
+def _cpu_times() -> tuple[int, int]:
+    with Path("/proc/stat").open() as stats:
+        counters = [int(value) for value in stats.readline().split()[1:9]]
+    return sum(counters), counters[3] + counters[4]
+
+
+@router.get("/admin/system-usage")
+def system_usage(user: AdminUser, db: DbSession):
+    total_before, idle_before = _cpu_times()
+    with Path("/proc/meminfo").open() as stats:
+        memory = {
+            parts[0]: int(parts[1]) * 1024
+            for line in stats
+            if (parts := line.split()) and parts[0] in ("MemTotal:", "MemAvailable:")
+        }
+    disk = shutil.disk_usage(settings.recordings_dir)
+    recorded_bytes = db.scalar(select(func.coalesce(func.sum(Recording.size_bytes), 0)))
+    time.sleep(0.2)
+    total_after, idle_after = _cpu_times()
+    elapsed = total_after - total_before
+    cpu_percent = 100 * (elapsed - (idle_after - idle_before)) / elapsed if elapsed > 0 else 0
+    return {
+        "cpu_percent": round(max(0, min(100, cpu_percent)), 1),
+        "memory": {"used_bytes": memory["MemTotal:"] - memory["MemAvailable:"], "total_bytes": memory["MemTotal:"]},
+        "storage": {"used_bytes": disk.used, "total_bytes": disk.total},
+        "recording_bytes": int(recorded_bytes),
+    }
+
+
 @router.get("/admin/users", response_model=list[UserOut])
 def list_users(user: AdminUser, db: DbSession):
     rows = db.scalars(select(User).order_by(User.created_at.desc()).limit(200)).all()
@@ -60,11 +93,12 @@ def update_user(user_id: uuid.UUID, payload: dict[str, Any], user: AdminUser, db
 
 
 @router.get("/admin/livekit/rooms")
-async def livekit_rooms(user: AdminUser):
-    try:
-        return await livekit_svc.list_rooms()
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"LiveKit unavailable: {exc}") from exc
+async def livekit_rooms(user: AdminUser, db: DbSession):
+    return [
+        {**room, "provider_id": entry.provider.id, "provider_name": entry.provider.name}
+        for entry in await inspect_pool(db)
+        for room in entry.rooms or []
+    ]
 
 
 @router.get("/admin/classes", response_model=list[ClassOut])

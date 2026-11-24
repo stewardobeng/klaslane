@@ -1,16 +1,22 @@
+import { MeetingPermissions } from "@/components/app/MeetingPermissions";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { Activity, BookOpen, Server, Users } from "lucide-react";
+import { Activity, BookOpen, ChevronDown, Users } from "lucide-react";
+import { AdminRecordings, SystemUsageCards } from "@/components/app/AdminRecordings";
+import { AccountAvatar } from "@/components/app/AccountAvatar";
 import { AppShell, RequireUser, StatusPill } from "@/components/app/AppShell";
+import { FirefliesKeys } from "@/components/app/FirefliesKeys";
+import { LiveKitProviders } from "@/components/app/LiveKitProviders";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, formatWhen, type Klass, type User } from "@/lib/api";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useSession } from "@/lib/session";
 
 export const Route = createFileRoute("/admin")({
   head: () => ({ meta: [{ title: "Admin — Chalkline" }] }),
   component: () => (
     <RequireUser>
-      <AppShell>
+      <AppShell active="admin">
         <Admin />
       </AppShell>
     </RequireUser>
@@ -18,11 +24,11 @@ export const Route = createFileRoute("/admin")({
 });
 
 function Admin() {
+  const compact = useIsMobile();
   const { user } = useSession();
-  const [overview, setOverview] = useState<Record<string, number> | null>(null);
+  const [overview, setOverview] = useState<Awaited<ReturnType<typeof api.overview>> | null>(null);
   const [people, setPeople] = useState<User[]>([]);
   const [classes, setClasses] = useState<Klass[]>([]);
-  const [rooms, setRooms] = useState<{ name: string; participants: number }[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -30,24 +36,23 @@ function Admin() {
       setError("Admin only");
       return;
     }
-    Promise.all([
-      api.overview(),
-      api.adminUsers(),
-      api.adminClasses(),
-      api.adminRooms().catch(() => []),
-    ])
-      .then(([o, u, c, r]) => {
+    Promise.all([api.overview(), api.adminUsers(), api.adminClasses()])
+      .then(([o, u, c]) => {
         setOverview(o);
         setPeople(u);
         setClasses(c);
-        setRooms(r);
       })
       .catch((err) => setError(err instanceof Error ? err.message : "Could not load admin data"));
   }, [user]);
 
   if (error)
     return (
-      <p className="rounded-lg bg-destructive/10 px-4 py-3 text-sm text-destructive">{error}</p>
+      <p
+        role="alert"
+        className="rounded-lg bg-destructive px-4 py-3 text-sm font-medium text-destructive-foreground"
+      >
+        {error}
+      </p>
     );
   if (!overview) return <Skeleton className="h-64 rounded-2xl" />;
 
@@ -55,55 +60,66 @@ function Admin() {
     { icon: Users, label: "Users", value: overview.users },
     { icon: BookOpen, label: "Classes", value: overview.classes },
     { icon: Activity, label: "Live now", value: overview.live_classes },
-    { icon: Server, label: "Media rooms", value: rooms.length },
   ];
 
   return (
     <div className="space-y-8">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">Platform overview</h1>
-        <p className="text-sm text-muted-foreground">Live figures from the API and media server.</p>
+        <h1 className="text-3xl leading-tight font-bold tracking-[-0.045em] sm:text-[2.65rem]">
+          Platform overview
+        </h1>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-3 gap-2 sm:gap-4">
         {cards.map((c) => (
-          <div key={c.label} className="rounded-2xl border border-border/60 bg-card p-5">
+          <div key={c.label} className="min-w-0 rounded-xl border bg-card p-3 sm:p-5">
             <c.icon className="size-5 text-primary" />
-            <p className="mt-3 text-3xl font-bold tabular-nums">{c.value ?? 0}</p>
-            <p className="text-xs uppercase tracking-wide text-muted-foreground">{c.label}</p>
+            <p className="mt-2 text-2xl font-bold tabular-nums sm:mt-3 sm:text-3xl">{c.value ?? 0}</p>
+            <p className="text-sm font-semibold text-muted-foreground">{c.label}</p>
           </div>
         ))}
       </div>
 
-      <section className="rounded-2xl border border-border/60 bg-card">
-        <h2 className="border-b border-border/60 px-5 py-3 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-          Users
-        </h2>
-        <div className="divide-y divide-border/50">
+      <SystemUsageCards />
+      <AdminRecordings />
+      <FirefliesKeys />
+      <MeetingPermissions />
+      <details className="rounded-2xl border bg-card">
+        <summary className="cursor-pointer px-4 py-3 text-sm font-semibold">
+          Legacy recording providers
+        </summary>
+        <div className="border-t p-4">
+          <LiveKitProviders />
+        </div>
+      </details>
+
+      <details open={!compact} className="group rounded-2xl border bg-card">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-lg font-bold tracking-tight group-open:border-b sm:px-5 [&::-webkit-details-marker]:hidden">
+          Users<ChevronDown className="size-4 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true" />
+        </summary>
+        <div className="divide-y divide-border">
           {people.map((u) => (
-            <div key={u.id} className="flex items-center gap-3 px-5 py-3 text-sm">
-              <span className="grid size-8 place-items-center rounded-full bg-secondary text-xs font-bold uppercase">
-                {u.name.slice(0, 2)}
-              </span>
-              <div>
-                <p className="font-medium">{u.name}</p>
-                <p className="text-xs text-muted-foreground">{u.email}</p>
+            <div key={u.id} className="flex min-w-0 items-center gap-2 px-3 py-3 text-sm sm:gap-3 sm:px-5">
+              <AccountAvatar user={u} className="size-8 text-xs" />
+              <div className="min-w-0 flex-1">
+                <p className="font-medium wrap-anywhere">{u.name}</p>
+                <p className="text-xs text-muted-foreground wrap-anywhere">{u.email}</p>
               </div>
-              <span className="ml-auto rounded bg-secondary px-2 py-0.5 text-[10px] font-semibold uppercase text-muted-foreground">
+              <span className="ml-auto shrink-0 rounded-md bg-status-neutral px-2 py-1 text-xs font-semibold text-white capitalize">
                 {u.role}
               </span>
             </div>
           ))}
         </div>
-      </section>
+      </details>
 
-      <section className="rounded-2xl border border-border/60 bg-card">
-        <h2 className="border-b border-border/60 px-5 py-3 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-          All classes
-        </h2>
-        <div className="divide-y divide-border/50">
+      <details open={!compact} className="group rounded-2xl border bg-card">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-lg font-bold tracking-tight group-open:border-b sm:px-5 [&::-webkit-details-marker]:hidden">
+          All classes<ChevronDown className="size-4 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true" />
+        </summary>
+        <div className="divide-y divide-border">
           {classes.map((c) => (
-            <div key={c.id} className="flex items-center gap-3 px-5 py-3 text-sm">
+            <div key={c.id} className="flex min-w-0 items-center gap-2 px-3 py-3 text-sm sm:gap-3 sm:px-5">
               <div className="min-w-0">
                 <p className="truncate font-medium">{c.title}</p>
                 <p className="text-xs text-muted-foreground">
@@ -116,7 +132,7 @@ function Admin() {
             </div>
           ))}
         </div>
-      </section>
+      </details>
     </div>
   );
 }

@@ -6,12 +6,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
 import jwt
-from fastapi import Depends, Header, HTTPException, Query, status
+from fastapi import Depends, Header, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from .config import settings
 from .db import get_db
-from .models import Class, ClassParticipant, ParticipantStatus
+from .deps import can_manage, classroom_status
+from .models import Class, ClassParticipant, ClassStatus, ParticipantRole, ParticipantStatus, User
 
 PARTICIPANT_TTL_HOURS = 12
 
@@ -55,10 +56,23 @@ def resolve_participant(db: Session, token: str) -> tuple[ClassParticipant, Clas
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Participant not found")
     if participant.status not in (ParticipantStatus.admitted, ParticipantStatus.waiting):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not admitted to this class")
+    if (klass.classroom_id or klass.is_meeting) and klass.status != ClassStatus.live:
+        raise HTTPException(status_code=403, detail="This room is no longer live")
+    if klass.classroom_id:
+        if participant.role == ParticipantRole.guest:
+            allowed = klass.allow_guests
+        else:
+            user = db.get(User, participant.user_id) if participant.user_id else None
+            allowed = user and user.is_active and (
+                can_manage(user, klass) or classroom_status(db, klass.classroom_id, user.id) == "approved"
+            )
+        if not allowed:
+            raise HTTPException(status_code=403, detail="No access to this classroom session")
     return participant, klass
 
 
 def get_participant(
+    request: Request,
     db: Annotated[Session, Depends(get_db)],
     x_participant_token: Annotated[str | None, Header(alias="X-Participant-Token")] = None,
     pt: Annotated[str | None, Query()] = None,
@@ -66,7 +80,11 @@ def get_participant(
     token = x_participant_token or pt
     if not token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Participant token required")
-    return resolve_participant(db, token)
+    participant, klass = resolve_participant(db, token)
+    path_class = request.path_params.get("class_id")
+    if path_class and str(path_class).lower() != str(klass.id):
+        raise HTTPException(status_code=403, detail="Participant session belongs to a different room")
+    return participant, klass
 
 
 ParticipantContext = Annotated[tuple[ClassParticipant, Class], Depends(get_participant)]

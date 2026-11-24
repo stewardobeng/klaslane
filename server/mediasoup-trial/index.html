@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <title>Chalkline media trial</title>
+    <link rel="stylesheet" href="./style.css">
+    <script type="module" src="./client.js"></script>
+  </head>
+  <body>
+    <header><a href="/">Chalkline</a><span id="connection">Mediasoup trial</span></header>
+    <main>
+      <form id="join">
+        <h1>Join the media trial</h1>
+        <label for="name">Display name</label>
+        <input id="name" autocomplete="name" maxlength="60" required>
+        <button type="submit">Join trial</button>
+      </form>
+      <section id="room" hidden aria-label="Trial room">
+        <p id="recording-status" role="status" hidden>Recording in progress</p>
+        <div id="media-stage"><div id="presentation"></div><div id="cameras" aria-label="Participant video"></div></div>
+        <div id="pages" hidden>
+          <button id="previous" type="button">Previous</button><span id="page-label"></span>
+          <button id="next" type="button">Next</button>
+        </div>
+        <div id="playback" hidden>
+          <button id="play" type="button">Play</button>
+          <button id="stop-playback" type="button">Stop playback</button>
+        </div>
+        <div id="sharing-requests" hidden aria-label="Presentation requests"></div>
+        <footer>
+          <button id="mic" aria-pressed="false">Microphone</button>
+          <button id="camera" aria-pressed="false">Camera</button>
+          <details id="share">
+            <summary>Share</summary>
+            <div class="share-choices">
+              <button id="screen">Screen, window or tab</button>
+              <button data-file="slides">Slides</button><button data-file="pdf">PDF</button>
+              <button data-file="video">Video</button><button data-file="audio">Audio</button>
+            </div>
+          </details>
+          <button id="request-present" hidden>Request to present</button>
+          <button id="stop-share" hidden>Stop sharing</button>
+          <button id="record" aria-pressed="false" hidden>Record</button>
+          <details id="layout">
+            <summary>Layout</summary>
+            <div class="share-choices">
+              <button data-layout-choice="auto" aria-pressed="true">Auto</button>
+              <button data-layout-choice="grid" aria-pressed="false">Grid</button>
+              <button data-layout-choice="spotlight" aria-pressed="false">Spotlight</button>
+              <button data-layout-choice="sidebar" aria-pressed="false">Sidebar</button>
+            </div>
+          </details>
+          <button id="hand" aria-pressed="false" hidden>Raise hand</button>
+          <button id="open-whiteboard" aria-expanded="false" hidden>Whiteboard</button>
+          <details id="reactions" hidden>
+            <summary>Reactions</summary>
+            <div class="share-choices">
+              <button data-reaction="👍" aria-label="Thumbs up">👍</button>
+              <button data-reaction="👏" aria-label="Applause">👏</button>
+              <button data-reaction="🎉" aria-label="Celebrate">🎉</button>
+              <button data-reaction="❤️" aria-label="Heart">❤️</button>
+              <button data-reaction="😂" aria-label="Laugh">😂</button>
+              <button data-reaction="🤔" aria-label="Thinking">🤔</button>
+            </div>
+          </details>
+          <button id="end-class" hidden>End class</button>
+          <button id="leave">Leave</button>
+        </footer>
+        <div id="reaction-feedback" aria-live="polite"></div>
+        <section id="whiteboard" aria-label="Class whiteboard" hidden>
+          <div class="tool-bar">
+            <button id="board-prev">Previous page</button>
+            <span id="board-page"></span>
+            <button id="board-next">Next page</button>
+            <label>Tool <select id="board-tool"><option value="pen">Pen</option><option value="highlighter">Highlighter</option><option value="eraser">Eraser</option></select></label>
+            <label>Ink <input id="board-color" type="color" value="#23362c"></label>
+            <label>Width <input id="board-width" type="range" min="1" max="12" value="3"></label>
+            <button id="board-close">Close whiteboard</button>
+          </div>
+          <canvas id="board-canvas" width="1600" height="900" aria-label="Whiteboard drawing surface"></canvas>
+          <p id="board-readonly" hidden>Ask the host for drawing permission.</p>
+        </section>
+        <details id="class-activities" hidden>
+          <summary>Class activities</summary>
+          <form id="create-activity" hidden>
+            <label>Activity type <select id="activity-kind"><option value="poll">Poll</option><option value="quiz">Quiz</option><option value="file">Assignment</option></select></label>
+            <label>Prompt <input id="activity-title" required minlength="2" maxlength="300"></label>
+            <label id="choice-label">Answer choices, one per line <textarea id="activity-choices" rows="3"></textarea></label>
+            <label id="correct-label" hidden>Correct option number <input id="correct-choice" type="number" min="1" max="12" value="1"></label>
+            <button type="submit">Post activity</button>
+          </form>
+          <div id="activity-list"></div>
+        </details>
+        <section id="class-people" hidden aria-label="Class participants">
+          <h2>Waiting room</h2><p id="waiting-empty">No requests to join.</p><ul id="class-waiting"></ul><h2>Participants</h2><ul id="class-admitted"></ul>
+        </section>
+        <details id="class-chat" hidden>
+          <summary>Class chat</summary>
+          <ul id="class-messages"></ul>
+          <form id="send-chat">
+            <label for="chat-message">Message</label>
+            <input id="chat-message" maxlength="2000" required>
+            <button type="submit">Send</button>
+          </form>
+        </details>
+        <details id="archives" hidden>
+          <summary>Server recordings</summary>
+          <p id="archive-empty">No saved recordings.</p>
+          <ul id="archive-list"></ul>
+        </details>
+        <input id="file" type="file" hidden>
+      </section>
+      <p id="status" role="status" aria-live="polite"></p>
+    </main>
+  </body>
+</html>

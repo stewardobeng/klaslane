@@ -5,17 +5,23 @@ import mimetypes
 import os
 import secrets
 import uuid
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 from pathlib import Path
+from threading import Lock
 
-from fastapi import APIRouter, File, HTTPException, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, File, HTTPException, Path as PathParam, UploadFile, status
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import select
 
 from ..config import settings
 from ..deps import CurrentUser, DbSession, audit, get_class_for_read, get_managed_class
 from ..models import (
     ChatMessage,
+    Class,
     ClassParticipant,
+    ClassStatus,
+    ParticipantStatus,
     Document,
     ParticipantRole,
     Task,
@@ -34,6 +40,7 @@ from ..schemas import (
     TaskResultsOut,
     WhiteboardPageOut,
     WhiteboardSaveIn,
+    WhiteboardStrokeIn,
 )
 from ..tokens import ParticipantContext
 from ..ws import hub
@@ -105,11 +112,6 @@ def get_whiteboard(class_id: uuid.UUID, ctx: ParticipantContext, db: DbSession):
     pages = db.scalars(
         select(WhiteboardPage).where(WhiteboardPage.class_id == klass.id).order_by(WhiteboardPage.page_index)
     ).all()
-    if not pages:
-        page = WhiteboardPage(class_id=klass.id, page_index=0, strokes=[])
-        db.add(page)
-        db.commit()
-        pages = [page]
     return [WhiteboardPageOut.model_validate(p) for p in pages]
 
 
@@ -137,24 +139,72 @@ async def save_whiteboard(class_id: uuid.UUID, payload: WhiteboardSaveIn, ctx: P
     return WhiteboardPageOut.model_validate(page)
 
 
+@router.post("/classes/{class_id}/whiteboard/{page_index}/strokes", response_model=WhiteboardPageOut)
+async def append_whiteboard_stroke(
+    class_id: uuid.UUID, payload: WhiteboardStrokeIn, ctx: ParticipantContext, db: DbSession,
+    page_index: int = PathParam(ge=0, le=50),
+):
+    participant, klass = ctx
+    if klass.status != ClassStatus.live or participant.status != ParticipantStatus.admitted:
+        raise HTTPException(status_code=403, detail="Join the class before drawing")
+    if participant.role not in HOST_ROLES and not participant.can_draw:
+        raise HTTPException(status_code=403, detail="The host has not granted you drawing permission")
+    db.execute(select(Class.id).where(Class.id == class_id).with_for_update())
+    page = db.scalar(select(WhiteboardPage).where(
+        WhiteboardPage.class_id == class_id, WhiteboardPage.page_index == page_index,
+    ))
+    if not page:
+        page = WhiteboardPage(class_id=class_id, page_index=page_index, strokes=[])
+        db.add(page)
+    previous = page.strokes or []
+    if any(isinstance(stroke, dict) and stroke.get("id") == str(payload.id) for stroke in previous):
+        return WhiteboardPageOut.model_validate(page)
+    if len(previous) >= 5000:
+        raise HTTPException(status_code=409, detail="This page is full. Continue on another page.")
+    stroke = payload.model_dump(mode="json")
+    page.strokes = [*previous, stroke]
+    page.updated_at = utcnow()
+    db.commit()
+    await hub.broadcast(str(class_id), {
+        "type": "wb_stroke", "page_index": page_index, "stroke": stroke, "by": str(participant.id),
+    })
+    return WhiteboardPageOut.model_validate(page)
+
+
 # ---------------- tasks ----------------
 @router.get("/classes/{class_id}/tasks", response_model=list[TaskOut])
 def list_tasks(class_id: uuid.UUID, ctx: ParticipantContext, db: DbSession):
-    _, klass = ctx
+    participant, klass = ctx
     rows = db.scalars(select(Task).where(Task.class_id == klass.id).order_by(Task.created_at)).all()
-    return [TaskOut.model_validate(t) for t in rows]
+    answered = set(db.scalars(
+        select(TaskResponse.task_id).join(Task, Task.id == TaskResponse.task_id).where(
+            Task.class_id == klass.id, TaskResponse.participant_id == participant.id,
+        )
+    ))
+    return [
+        TaskOut.model_validate(task).model_copy(update={
+            "answered": task.id in answered,
+            "correct_index": task.correct_index if participant.role in HOST_ROLES or not task.is_open else None,
+        })
+        for task in rows
+    ]
 
 
 @router.post("/classes/{class_id}/tasks", response_model=TaskOut, status_code=201)
 async def create_task(class_id: uuid.UUID, payload: TaskCreateIn, user: CurrentUser, db: DbSession):
     klass = get_managed_class(db, class_id, user)
-    if payload.kind in ("poll", "quiz") and len(payload.options) < 2:
-        raise HTTPException(status_code=422, detail="Polls and quizzes need at least two options")
+    choices = [option.strip() for option in payload.options]
+    if payload.kind in ("poll", "quiz") and (
+        len(choices) < 2 or len(set(choices)) != len(choices) or any(not option or len(option) > 200 for option in choices)
+    ):
+        raise HTTPException(status_code=422, detail="Enter at least two distinct answer choices, up to 200 characters each")
+    if payload.kind == "quiz" and (payload.correct_index is None or payload.correct_index >= len(choices)):
+        raise HTTPException(status_code=422, detail="Choose the correct quiz answer")
     task = Task(
         class_id=klass.id,
         kind=TaskKind(payload.kind),
         title=payload.title.strip(),
-        options=payload.options,
+        options=choices,
         correct_index=payload.correct_index,
         is_open=True,
     )
@@ -162,7 +212,7 @@ async def create_task(class_id: uuid.UUID, payload: TaskCreateIn, user: CurrentU
     audit(db, "task.created", actor_id=user.id, class_id=klass.id, kind=payload.kind)
     db.commit()
     out = TaskOut.model_validate(task)
-    await hub.broadcast(str(klass.id), {"type": "task", "task": out.model_dump(mode="json")})
+    await hub.broadcast(str(klass.id), {"type": "task", "task": out.model_copy(update={"correct_index": None}).model_dump(mode="json")})
     return out
 
 
@@ -186,8 +236,16 @@ async def respond_task(class_id: uuid.UUID, task_id: uuid.UUID, payload: TaskRes
     task = db.get(Task, task_id)
     if not task or task.class_id != klass.id:
         raise HTTPException(status_code=404, detail="Task not found")
+    if participant.status != ParticipantStatus.admitted:
+        raise HTTPException(status_code=403, detail="Join the class before answering")
     if not task.is_open:
         raise HTTPException(status_code=409, detail="This task is closed")
+    if task.kind in (TaskKind.poll, TaskKind.quiz) and (
+        payload.answer_index is None or payload.answer_index >= len(task.options)
+    ):
+        raise HTTPException(status_code=422, detail="Choose a valid answer")
+    if task.kind == TaskKind.file and not (payload.text and payload.text.strip() or payload.file_name):
+        raise HTTPException(status_code=422, detail="Enter a response")
     existing = db.scalar(
         select(TaskResponse).where(TaskResponse.task_id == task.id, TaskResponse.participant_id == participant.id)
     )
@@ -247,6 +305,48 @@ def task_results(class_id: uuid.UUID, task_id: uuid.UUID, user: CurrentUser, db:
     )
 
 
+_slide_conversion_lock = Lock()
+
+
+@router.post("/classes/{class_id}/presentation/convert")
+def convert_slides(class_id: uuid.UUID, ctx: ParticipantContext, file: UploadFile = File(...)):
+    participant, klass = ctx
+    if klass.status != ClassStatus.live or participant.status != ParticipantStatus.admitted:
+        raise HTTPException(status_code=409, detail="Join the live session before sharing slides")
+    if participant.user_id != klass.host_id and participant.screen_share_status != "approved":
+        raise HTTPException(status_code=403, detail="Ask the host for presentation access")
+    suffix = Path(file.filename or "").suffix.lower().removeprefix(".")
+    if suffix not in {"ppt", "pptx", "odp"}:
+        raise HTTPException(status_code=415, detail="Choose a PowerPoint or OpenDocument slide deck")
+    limit = min(settings.upload_max_mb, 25) * 1024 * 1024
+    if file.size is not None and file.size > limit:
+        raise HTTPException(status_code=413, detail="Slide decks must be 25 MB or smaller")
+    if not _slide_conversion_lock.acquire(blocking=False):
+        raise HTTPException(status_code=503, detail="Another slide deck is being converted. Try again shortly.")
+    try:
+        payload = file.file.read(limit + 1)
+        if not payload or len(payload) > limit:
+            raise HTTPException(status_code=413, detail="Choose a slide deck between 1 byte and 25 MB")
+        if not settings.slide_converter_url:
+            raise HTTPException(status_code=503, detail="Slide conversion is unavailable. Share a PDF export instead.")
+        request = Request(f"{settings.slide_converter_url}/convert/{suffix}", data=payload)
+        try:
+            with urlopen(request, timeout=45) as converted:
+                pdf = converted.read(60 * 1024 * 1024 + 1)
+        except HTTPError as error:
+            if error.code == 422:
+                raise HTTPException(status_code=422, detail="Could not open this deck. Share a PDF export instead.") from None
+            raise HTTPException(status_code=503, detail="Slide conversion is busy or unavailable") from None
+        except (TimeoutError, URLError):
+            raise HTTPException(status_code=503, detail="Slide conversion is busy or unavailable") from None
+        if not pdf.startswith(b"%PDF-") or len(pdf) > 60 * 1024 * 1024:
+            raise HTTPException(status_code=422, detail="Could not render this deck. Share a PDF export instead.")
+        return Response(pdf, media_type="application/pdf", headers={"Cache-Control": "no-store"})
+    finally:
+        _slide_conversion_lock.release()
+
+
+
 # ---------------- documents ----------------
 @router.get("/classes/{class_id}/documents", response_model=list[DocumentOut])
 def list_documents(class_id: uuid.UUID, ctx: ParticipantContext, db: DbSession):
@@ -298,9 +398,9 @@ async def upload_document(class_id: uuid.UUID, ctx: ParticipantContext, db: DbSe
 
 @router.get("/documents/{document_id}/file")
 def get_document_file(document_id: uuid.UUID, ctx: ParticipantContext, db: DbSession):
-    _, _klass = ctx
+    _, klass = ctx
     doc = db.get(Document, document_id)
-    if not doc:
+    if not doc or doc.class_id != klass.id:
         raise HTTPException(status_code=404, detail="Document not found")
     path = Path(settings.uploads_dir) / doc.stored_name
     if not path.exists():

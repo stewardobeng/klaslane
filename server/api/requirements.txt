@@ -9,3 +9,8 @@ livekit-api==1.0.6
 pydantic==2.10.4
 pydantic-settings==2.7.0
 email-validator==2.2.0
+cryptography==50.0.2
+boto3==1.44.9
+Pillow==13.0.0
+qrcode==8.2
+pyotp==2.12.1

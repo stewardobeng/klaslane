@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 # Install/refresh the Gradroom backend stack on 150.136.55.240.
 set -euo pipefail
-cd /opt/gradroom-stack
+cd "$(dirname "${BASH_SOURCE[0]}")"
 
 if [ ! -f .env ]; then
   cat > .env <<EOF
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
-JWT_SECRET=$(openssl rand -hex 48)
+JWT_SECRET=$(openssl rand -hex 24)
 LIVEKIT_API_KEY=gradroomlk
-LIVEKIT_API_SECRET=$(openssl rand -hex 32)
+LIVEKIT_API_SECRET=$(openssl rand -hex 24)
 LIVEKIT_PUBLIC_URL=wss://gradroom.steprotech.com
 PUBLIC_ORIGIN=https://gradroom.steprotech.com
 COOKIE_SECURE=true
 ADMIN_EMAIL=admin@gradroom.steprotech.com
-ADMIN_PASSWORD=$(openssl rand -base64 24 | tr -d '/+=' | cut -c1-20)
+ADMIN_PASSWORD=$(openssl rand -hex 24)
 SEED_DEMO=true
 EOF
   chmod 600 .env
@@ -71,11 +71,8 @@ cpu_cost:
   track_cpu_cost: 0.25
 EOF
 
-mkdir -p data/postgres data/recordings/videos data/uploads
-# egress runs as uid 1001 inside its container and must own the recording volume
-chown -R 1001:1001 data/recordings
-chmod -R 775 data/recordings
-chmod 755 data/uploads
+mkdir -p data/postgres data/recordings data/uploads
+chmod 755 data/recordings data/uploads
 
 docker compose build api
 docker compose up -d db redis livekit

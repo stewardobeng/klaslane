@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Chalkline is offline</title>
+    <style>
+      body {
+        display: grid;
+        min-height: 100dvh;
+        margin: 0;
+        padding-inline: 1.5rem;
+        place-items: center;
+        font:
+          1rem system-ui,
+          sans-serif;
+        text-align: center;
+      }
+      button {
+        padding: 0.6rem 1rem;
+        font: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>You’re offline</h1>
+      <p>Reconnect to open Chalkline or join a live class.</p>
+      <button type="button" onclick="location.reload()">Try again</button>
+    </main>
+  </body>
+</html>

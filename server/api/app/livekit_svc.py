@@ -2,18 +2,23 @@
 from __future__ import annotations
 
 import logging
-import os
 from datetime import datetime, timedelta, timezone
 
+from aiohttp import ClientTimeout
 from livekit import api
 
 from .config import settings
+from .livekit_connection import Connection, connection_for
 
 log = logging.getLogger("gradroom.livekit")
 
 
-def _client() -> api.LiveKitAPI:
-    return api.LiveKitAPI(url=settings.livekit_url, api_key=settings.livekit_api_key, api_secret=settings.livekit_api_secret)
+def _client(connection: Connection | None = None, *, timeout_seconds: int = 6) -> api.LiveKitAPI:
+    endpoint = connection or connection_for()
+    return api.LiveKitAPI(
+        url=endpoint.api_url, api_key=endpoint.api_key, api_secret=endpoint.api_secret,
+        timeout=ClientTimeout(total=timeout_seconds),
+    )
 
 
 def room_name(class_id: str) -> str:
@@ -30,7 +35,9 @@ def build_token(
     room_admin: bool,
     can_publish_sources: list[str] | None = None,
     metadata: str | None = None,
+    connection: Connection | None = None,
 ) -> str:
+    endpoint = connection or connection_for()
     grants = api.VideoGrants(
         room_join=True,
         room=room,
@@ -38,10 +45,13 @@ def build_token(
         can_subscribe=can_subscribe,
         can_publish_data=True,
         room_admin=room_admin,
-        can_publish_sources=can_publish_sources or (["camera", "microphone", "screen_share"] if can_publish else []),
+        can_publish_sources=(
+            can_publish_sources if can_publish_sources is not None
+            else (["camera", "microphone", "screen_share", "screen_share_audio"] if can_publish else [])
+        ),
     )
     token = (
-        api.AccessToken(settings.livekit_api_key, settings.livekit_api_secret)
+        api.AccessToken(endpoint.api_key, endpoint.api_secret)
         .with_identity(identity)
         .with_name(name)
         .with_grants(grants)
@@ -52,20 +62,18 @@ def build_token(
     return token.to_jwt()
 
 
-async def ensure_room(room: str) -> None:
+async def ensure_room(room: str, connection: Connection | None = None, *, seats: int = 30) -> None:
     """Create the room if missing. Safe to call repeatedly."""
-    client = _client()
+    client = _client(connection)
     try:
-        await client.room.create_room(api.CreateRoomRequest(name=room, empty_timeout=300, max_participants=30))
+        await client.room.create_room(api.CreateRoomRequest(name=room, empty_timeout=300, max_participants=seats))
         log.info("created room %s", room)
-    except Exception as exc:  # already exists / transient
-        log.debug("create_room %s: %s", room, exc)
     finally:
         await client.aclose()
 
 
-async def delete_room(room: str) -> None:
-    client = _client()
+async def delete_room(room: str, connection: Connection | None = None) -> None:
+    client = _client(connection)
     try:
         await client.room.delete_room(api.DeleteRoomRequest(room=room))
     except Exception as exc:
@@ -74,14 +82,15 @@ async def delete_room(room: str) -> None:
         await client.aclose()
 
 
-async def list_rooms() -> list[dict]:
-    client = _client()
+async def list_rooms(connection: Connection | None = None) -> list[dict]:
+    client = _client(connection)
     try:
         res = await client.room.list_rooms(api.ListRoomsRequest())
         return [
             {
                 "name": r.name,
                 "participants": r.num_participants,
+                "max_participants": r.max_participants,
                 "created_at": r.creation_time,
                 "active_recording": r.active_recording,
             }
@@ -91,16 +100,56 @@ async def list_rooms() -> list[dict]:
         await client.aclose()
 
 
-async def remove_participant(room: str, identity: str) -> None:
-    client = _client()
+async def remove_participant(room: str, identity: str, connection: Connection | None = None) -> None:
+    client = _client(connection)
     try:
         await client.room.remove_participant(api.RoomParticipantIdentity(room=room, identity=identity))
     finally:
         await client.aclose()
 
 
-async def mute_all(room: str) -> None:
-    client = _client()
+async def rename_participant(room: str, identity: str, name: str, connection: Connection | None = None) -> None:
+    client = _client(connection)
+    try:
+        await client.room.update_participant(
+            api.UpdateParticipantRequest(room=room, identity=identity, name=name)
+        )
+    finally:
+        await client.aclose()
+
+
+async def turn_off_media(room: str, identity: str, source: api.TrackSource, connection: Connection | None = None) -> None:
+    client = _client(connection)
+    try:
+        participant = await client.room.get_participant(api.RoomParticipantIdentity(room=room, identity=identity))
+        for track in participant.tracks:
+            if track.source == source and not track.muted:
+                await client.room.mute_published_track(
+                    api.MuteRoomTrackRequest(room=room, identity=identity, track_sid=track.sid, muted=True)
+                )
+    finally:
+        await client.aclose()
+
+
+async def set_screen_share(room: str, identity: str, allowed: bool, connection: Connection | None = None) -> None:
+    client = _client(connection)
+    try:
+        participant = await client.room.get_participant(api.RoomParticipantIdentity(room=room, identity=identity))
+        permission = api.ParticipantPermission()
+        permission.CopyFrom(participant.permission)
+        sources = [api.TrackSource.CAMERA, api.TrackSource.MICROPHONE]
+        if allowed:
+            sources.extend((api.TrackSource.SCREEN_SHARE, api.TrackSource.SCREEN_SHARE_AUDIO))
+        permission.can_publish_sources[:] = sources
+        await client.room.update_participant(
+            api.UpdateParticipantRequest(room=room, identity=identity, permission=permission)
+        )
+    finally:
+        await client.aclose()
+
+
+async def mute_all(room: str, connection: Connection | None = None) -> None:
+    client = _client(connection)
     try:
         res = await client.room.list_participants(api.ListParticipantsRequest(room=room))
         for p in res.participants:
@@ -113,8 +162,8 @@ async def mute_all(room: str) -> None:
         await client.aclose()
 
 
-async def count_participants(room: str) -> int:
-    client = _client()
+async def count_participants(room: str, connection: Connection | None = None) -> int:
+    client = _client(connection)
     try:
         res = await client.room.list_participants(api.ListParticipantsRequest(room=room))
         return len(res.participants)
@@ -124,38 +173,52 @@ async def count_participants(room: str) -> int:
         await client.aclose()
 
 
-async def start_recording(room: str, class_id: str) -> str:
-    """Start a room-composite MP4 recording, return the egress id."""
-    client = _client()
+async def start_recording(room: str, class_id: str, connection: Connection | None = None, *, object_key: str | None = None) -> api.EgressInfo:
+    """Request a room-composite MP4 recording."""
+    client = _client(connection, timeout_seconds=30)
     try:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         filename = f"{class_id}-{stamp}.mp4"
+        output = api.EncodedFileOutput(
+            file_type=api.EncodedFileType.MP4, filepath=f"/out/videos/{filename}", disable_manifest=False
+        )
+        template = settings.recording_template_url
+        if object_key:
+            storage = connection.storage
+            output.filepath = object_key
+            output.s3.CopyFrom(api.S3Upload(
+                bucket=storage["bucket"], region=storage["region"],
+                access_key=storage["access_key"], secret=storage["secret"],
+                endpoint=storage.get("endpoint") or "", force_path_style=bool(storage.get("endpoint")),
+            ))
+            template = f"{settings.public_origin.rstrip('/')}/api/v1/recording-template/"
         req = api.RoomCompositeEgressRequest(
             room_name=room,
-            layout="grid",
+            custom_base_url=template,
             audio_only=False,
             video_only=False,
-            file_outputs=[
-                api.EncodedFileOutput(
-                    file_type=api.EncodedFileType.MP4,
-                    filepath=f"/out/videos/{filename}",
-                    disable_manifest=False,
-                )
-            ],
-            advanced=api.EncodingOptions(width=1280, height=720, framerate=15),
+            file_outputs=[output],
+            advanced=api.EncodingOptions(
+                width=1920,
+                height=1080,
+                framerate=30,
+                video_codec=api.VideoCodec.H264_HIGH,
+                video_bitrate=6000,
+                audio_codec=api.AudioCodec.AAC,
+                audio_bitrate=192,
+                audio_frequency=48000,
+            ),
         )
         info = await client.egress.start_room_composite_egress(req)
         log.info("egress started %s -> %s", info.egress_id, filename)
-        return info.egress_id
+        return info
     finally:
         await client.aclose()
 
 
-async def stop_recording(egress_id: str) -> None:
-    client = _client()
+async def stop_recording(egress_id: str, connection: Connection | None = None) -> None:
+    client = _client(connection, timeout_seconds=30)
     try:
         await client.egress.stop_egress(api.StopEgressRequest(egress_id=egress_id))
-    except Exception as exc:
-        log.warning("stop_egress %s failed: %s", egress_id, exc)
     finally:
         await client.aclose()

@@ -54,10 +54,13 @@ class Hub:
         await self.broadcast(peer.class_id, {"type": "presence", "event": "join", "roster": self.room(peer.class_id).roster()})
         await self.broadcast(peer.class_id, {"type": "hands", "hands": self.room(peer.class_id).hands})
 
-    async def leave(self, class_id: str, participant_id: str) -> None:
+    async def leave(self, class_id: str, participant_id: str, ws: WebSocket | None = None) -> None:
         async with self.lock:
             r = self.rooms.get(class_id)
             if not r:
+                return
+            current = r.peers.get(participant_id)
+            if ws is not None and (not current or current.ws is not ws):
                 return
             r.peers.pop(participant_id, None)
             r.hands = [h for h in r.hands if h.get("participant_id") != participant_id]
@@ -67,6 +70,19 @@ class Hub:
             return
         await self.broadcast(class_id, {"type": "presence", "event": "leave", "roster": self.room(class_id).roster()})
         await self.broadcast(class_id, {"type": "hands", "hands": self.room(class_id).hands})
+
+    async def rename_peer(self, class_id: str, participant_id: str, name: str) -> None:
+        async with self.lock:
+            room = self.rooms.get(class_id)
+            if not room:
+                return
+            peer = room.peers.get(participant_id)
+            if peer:
+                peer.display_name = name
+            for hand in room.hands:
+                if hand["participant_id"] == participant_id:
+                    hand["display_name"] = name
+        await self.broadcast(class_id, {"type": "hands", "hands": room.hands})
 
     async def broadcast(self, class_id: str, payload: dict[str, Any], skip: str | None = None) -> None:
         r = self.rooms.get(class_id)

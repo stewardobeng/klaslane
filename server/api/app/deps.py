@@ -10,10 +10,23 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .db import get_db
-from .models import AuditEvent, Class, ClassParticipant, ParticipantRole, ParticipantStatus, User, UserRole, utcnow
+from .models import AuditEvent, Class, ClassParticipant, Classroom, ClassroomMembership, ClassStatus, Invitation, ParticipantRole, ParticipantStatus, RefreshToken, User, UserRole, utcnow
 from .security import constant_time_eq, decode_token
 
 DbSession = Annotated[Session, Depends(get_db)]
+
+
+def _access_session_id(payload: dict) -> uuid.UUID:
+    try:
+        return uuid.UUID(str(payload["sid"]))
+    except (KeyError, ValueError):
+        raise HTTPException(status_code=401, detail="Session ended") from None
+
+
+def request_session_id(request: Request) -> uuid.UUID:
+    auth = request.headers.get("authorization", "")
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else request.cookies.get("gr_at", "")
+    return _access_session_id(decode_token(token))
 
 
 def _user_from_token(db: Session, token: str) -> User:
@@ -24,6 +37,9 @@ def _user_from_token(db: Session, token: str) -> User:
         user_id = uuid.UUID(str(payload["sub"]))
     except (KeyError, ValueError):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token subject")
+    session = db.get(RefreshToken, _access_session_id(payload))
+    if not session or session.user_id != user_id or session.revoked or session.expires_at <= utcnow():
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session ended")
     user = db.get(User, user_id)
     if not user or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
@@ -91,24 +107,51 @@ def can_manage(user: User, klass: Class) -> bool:
     return user.role == UserRole.admin or klass.host_id == user.id
 
 
+def classroom_status(db: Session, classroom_id: uuid.UUID, user_id: uuid.UUID) -> str | None:
+    member = db.get(ClassroomMembership, (classroom_id, user_id))
+    return member.status if member else None
+
+
+def get_classroom(db: Session, classroom_id: uuid.UUID, user: User, *, manage: bool = False) -> Classroom:
+    classroom = db.get(Classroom, classroom_id)
+    if not classroom:
+        raise HTTPException(status_code=404, detail="Classroom not found")
+    if classroom.host_id == user.id or user.role == UserRole.admin:
+        return classroom
+    if not manage and classroom_status(db, classroom.id, user.id) == "approved":
+        return classroom
+    raise HTTPException(status_code=403, detail="This classroom is available to approved members only")
+
+
+def valid_invitation(db: Session, klass: Class, token: str | None) -> Invitation | None:
+    if not token or (klass.classroom_id and not klass.allow_guests):
+        return None
+    invitation = db.scalar(select(Invitation).where(Invitation.token == token, Invitation.class_id == klass.id))
+    if invitation and (not invitation.expires_at or invitation.expires_at > utcnow()):
+        return invitation
+    return None
+
+
 def get_class_for_read(db: Session, class_id: uuid.UUID, user: User | None, invite_token: str | None = None) -> Class:
     klass = db.get(Class, class_id)
     if not klass:
         raise HTTPException(status_code=404, detail="Class not found")
     if user and can_manage(user, klass):
         return klass
-    if invite_token:
-        from .models import Invitation
-
-        inv = db.scalar(select(Invitation).where(Invitation.token == invite_token, Invitation.class_id == class_id))
-        if inv:
+    if klass.classroom_id:
+        if user and classroom_status(db, klass.classroom_id, user.id) == "approved":
             return klass
+        if klass.status in (ClassStatus.scheduled, ClassStatus.live) and valid_invitation(db, klass, invite_token):
+            return klass
+        raise HTTPException(status_code=403, detail="This session is available to approved classroom members only")
+    if valid_invitation(db, klass, invite_token):
+        return klass
     if user:
         member = db.scalar(
             select(ClassParticipant).where(
                 ClassParticipant.class_id == class_id,
                 ClassParticipant.user_id == user.id,
-                ClassParticipant.status.in_([ParticipantStatus.admitted, ParticipantStatus.waiting]),
+                ClassParticipant.status.in_([ParticipantStatus.admitted, ParticipantStatus.waiting, ParticipantStatus.left]),
             )
         )
         if member:
