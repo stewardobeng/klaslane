@@ -55,7 +55,7 @@ def build_token(
         .with_identity(identity)
         .with_name(name)
         .with_grants(grants)
-        .with_ttl(timedelta(hours=6))
+        .with_ttl(timedelta(hours=6) if room_admin else timedelta(minutes=10))
     )
     if metadata:
         token = token.with_metadata(metadata)
@@ -131,15 +131,13 @@ async def turn_off_media(room: str, identity: str, source: api.TrackSource, conn
         await client.aclose()
 
 
-async def set_screen_share(room: str, identity: str, allowed: bool, connection: Connection | None = None) -> None:
+async def set_publish_sources(room: str, identity: str, sources: list, connection: Connection | None = None) -> None:
     client = _client(connection)
     try:
         participant = await client.room.get_participant(api.RoomParticipantIdentity(room=room, identity=identity))
         permission = api.ParticipantPermission()
         permission.CopyFrom(participant.permission)
-        sources = [api.TrackSource.CAMERA, api.TrackSource.MICROPHONE]
-        if allowed:
-            sources.extend((api.TrackSource.SCREEN_SHARE, api.TrackSource.SCREEN_SHARE_AUDIO))
+        permission.can_publish = bool(sources)
         permission.can_publish_sources[:] = sources
         await client.room.update_participant(
             api.UpdateParticipantRequest(room=room, identity=identity, permission=permission)
@@ -173,12 +171,12 @@ async def count_participants(room: str, connection: Connection | None = None) ->
         await client.aclose()
 
 
-async def start_recording(room: str, class_id: str, connection: Connection | None = None, *, object_key: str | None = None) -> api.EgressInfo:
+async def start_recording(room: str, class_id: str, connection: Connection | None = None, *, object_key: str | None = None, part_id: str | None = None) -> api.EgressInfo:
     """Request a room-composite MP4 recording."""
     client = _client(connection, timeout_seconds=30)
     try:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        filename = f"{class_id}-{stamp}.mp4"
+        filename = f"{class_id}-{part_id or stamp}.mp4"
         output = api.EncodedFileOutput(
             file_type=api.EncodedFileType.MP4, filepath=f"/out/videos/{filename}", disable_manifest=False
         )
@@ -203,7 +201,7 @@ async def start_recording(room: str, class_id: str, connection: Connection | Non
                 height=1080,
                 framerate=30,
                 video_codec=api.VideoCodec.H264_HIGH,
-                video_bitrate=6000,
+                video_bitrate=10000,
                 audio_codec=api.AudioCodec.AAC,
                 audio_bitrate=192,
                 audio_frequency=48000,

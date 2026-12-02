@@ -14,7 +14,7 @@ import { openLobbyInTab, openSessionTab } from "@/lib/session-tab";
 type JoinSearch = { invite?: string };
 
 export const Route = createFileRoute("/join/$id")({
-  head: () => ({ meta: [{ title: "Join class — Chalkline" }] }),
+  head: () => ({ meta: [{ title: "Join class — Klaslane" }] }),
   validateSearch: (search: Record<string, unknown>): JoinSearch => {
     const invite = search["invite"];
     return typeof invite === "string" ? { invite } : {};
@@ -30,10 +30,13 @@ function InviteJoin() {
   const saved = loadRoomSession(id);
 
   const [klass, setKlass] = useState<Klass | null>(null);
-  const [name, setName] = useCallDisplayName(
+  const [preferredName, setName] = useCallDisplayName(
     owner,
     saved && roomPreferenceOwner(saved) === owner ? saved.participant.display_name : undefined,
   );
+  const nameLocked = user?.role === "student" && Boolean(klass?.classroom_id);
+  const checkingName = user?.role === "student" && !klass;
+  const name = user && (nameLocked || checkingName) ? user.name : preferredName;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -67,7 +70,7 @@ function InviteJoin() {
       const joinResult = user
         ? await api.join(id, name.trim() || user.name, invite)
         : await api.guestInviteJoin(invite as string, name.trim());
-      if (name.trim())
+      if (!joinResult.display_name_locked && name.trim())
         rememberCallPreferences(owner, { displayName: joinResult.participant.display_name });
       openLobbyInTab(tab, id, { ...joinResult, preferenceOwner: owner });
     } catch (err) {
@@ -114,11 +117,18 @@ function InviteJoin() {
                 id="name"
                 required
                 disabled={loading}
+                readOnly={nameLocked || checkingName}
+                aria-describedby={nameLocked ? "invite-name-hint" : undefined}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 className="pl-9"
               />
             </div>
+            {nameLocked && (
+              <p id="invite-name-hint" className="text-xs text-muted-foreground">
+                This session uses your profile name.
+              </p>
+            )}
           </div>
           {error && (
             <p

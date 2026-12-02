@@ -16,7 +16,9 @@ from .meeting_requests import claim, finish_permission
 
 from .. import livekit_pool, livekit_svc, screen_sharing
 from ..avatars import avatar_response
+from ..recording_publication import finish_room_capture
 from ..config import settings
+from ..email_delivery import classroom_started
 from ..livekit_connection import class_connection
 from ..deps import (
     CurrentUser,
@@ -100,8 +102,6 @@ def list_classes(user: CurrentUser, db: DbSession, scope: str = Query("mine", pa
         )
     elif user.role in (UserRole.admin,) and scope in ("upcoming", "past"):
         pass
-    elif user.role == UserRole.instructor:
-        q = q.where(Class.host_id == user.id)
     else:
         attended = select(ClassParticipant.id).where(
             ClassParticipant.class_id == Class.id,
@@ -175,17 +175,21 @@ def create_meeting(payload: MeetingCreateIn, user: CurrentUser, db: DbSession) -
 @router.post("/{class_id}/restart", response_model=ClassOut, status_code=201)
 def restart_meeting(class_id: uuid.UUID, user: CurrentUser, db: DbSession) -> ClassOut:
     previous = get_managed_class(db, class_id, user)
-    if user.role == UserRole.student or not previous.is_meeting or previous.status != ClassStatus.ended:
-        raise HTTPException(409, "Only an instructor or administrator can restart an ended meeting")
+    if user.role == UserRole.student or previous.status != ClassStatus.ended or not (previous.is_meeting or previous.classroom_id):
+        raise HTTPException(409, "Only an instructor or administrator can restart an ended session or meeting")
     meeting = Class(
         title=previous.title, subject=previous.subject, description=previous.description,
-        host_id=user.id, start_at=utcnow(), duration_min=previous.duration_min,
+        host_id=previous.host_id if previous.classroom_id else user.id,
+        classroom_id=previous.classroom_id,
+        start_at=utcnow(), duration_min=previous.duration_min,
         join_code=_new_join_code(db), waiting_room=previous.waiting_room,
-        is_meeting=True, allow_guests=previous.allow_guests, status=ClassStatus.scheduled,
+        is_meeting=previous.is_meeting, allow_guests=previous.allow_guests,
+        mediasoup_enabled=settings.mediasoup_default_enabled if previous.classroom_id else False,
+        status=ClassStatus.scheduled,
     )
     db.add(meeting)
     db.flush()
-    audit(db, "meeting.restarted", actor_id=user.id, class_id=meeting.id, previous_id=str(previous.id))
+    audit(db, "class.restarted" if previous.classroom_id else "meeting.restarted", actor_id=user.id, class_id=meeting.id, previous_id=str(previous.id))
     db.commit()
     return _to_out(db, meeting, user)
 
@@ -207,7 +211,14 @@ def get_class(
 @router.patch("/{class_id}", response_model=ClassOut)
 def update_class(class_id: uuid.UUID, payload: ClassUpdateIn, user: CurrentUser, db: DbSession) -> ClassOut:
     klass = get_managed_class(db, class_id, user)
+    db.refresh(klass, with_for_update=True)
     data = payload.model_dump(exclude_unset=True)
+    if data.get("title") is not None:
+        data["title"] = data["title"].strip()
+        if len(data["title"]) < 3:
+            raise HTTPException(422, "Enter a session title of at least three characters")
+    if klass.classroom_id and data.get("start_at") and klass.status != ClassStatus.scheduled:
+        raise HTTPException(409, "Only a scheduled session can be rescheduled")
     if "start_at" in data and data["start_at"] and klass.status == ClassStatus.ended:
         raise HTTPException(status_code=409, detail="Cannot reschedule a finished class")
     for field, value in data.items():
@@ -221,6 +232,21 @@ def update_class(class_id: uuid.UUID, payload: ClassUpdateIn, user: CurrentUser,
 @router.delete("/{class_id}", status_code=204)
 def delete_class(class_id: uuid.UUID, user: CurrentUser, db: DbSession):
     klass = get_managed_class(db, class_id, user)
+    if klass.classroom_id:
+        from .recordings import delete_recording, ensure_recording_deletable
+        from ..models import Recording
+
+        db.refresh(klass, with_for_update=True)
+        if klass.status == ClassStatus.live:
+            raise HTTPException(409, "End the live session before deleting it")
+        recordings = list(db.scalars(select(Recording).where(
+            Recording.class_id == klass.id,
+        ).with_for_update()))
+        for recording in recordings:
+            ensure_recording_deletable(db, recording)
+        for recording in recordings:
+            if not recording.capture_group:
+                delete_recording(db, recording.id, user, commit=False)
     audit(db, "class.deleted", actor_id=user.id, class_id=klass.id, title=klass.title)
     db.delete(klass)
     db.commit()
@@ -277,6 +303,8 @@ def _upsert_participant(db, klass: Class, user: User | None, display_name: str, 
         user_id=user.id if user else None,
         display_name=display_name,
         role=role,
+        mic_locked=role in (ParticipantRole.student, ParticipantRole.guest) and klass.mic_locked,
+        camera_locked=role in (ParticipantRole.student, ParticipantRole.guest) and klass.camera_locked,
         identity=identity,
         status=ParticipantStatus.waiting if needs_admit else ParticipantStatus.admitted,
     )
@@ -287,21 +315,41 @@ def _upsert_participant(db, klass: Class, user: User | None, display_name: str, 
     return participant
 
 
-def _participant_metadata(db: DbSession, participant: ClassParticipant) -> str:
+def _classroom_profile_name(klass: Class, account: User | None) -> str | None:
+    if klass.classroom_id and account and account.role == UserRole.student:
+        return account.name
+    return None
+
+
+def _sync_profile_name(db: DbSession, klass: Class, participant: ClassParticipant, account: User | None) -> bool:
+    name = _classroom_profile_name(klass, account)
+    if name is None:
+        return False
+    if participant.display_name != name:
+        participant.display_name = name
+        db.commit()
+    return True
+
+
+def _participant_metadata(participant: ClassParticipant, account: User | None) -> str:
     metadata = {"role": participant.role.value, "participant_id": str(participant.id)}
-    account = db.get(User, participant.user_id) if participant.user_id else None
     if account and account.is_active and account.avatar_key:
         metadata["avatar_version"] = str(account.avatar_key)
     return json.dumps(metadata)
 
 
 def _join_payload(db: DbSession, participant: ClassParticipant, klass: Class, is_host: bool) -> JoinOut:
+    account = db.get(User, participant.user_id) if participant.user_id else None
+    name_locked = _sync_profile_name(db, klass, participant, account)
     admitted = participant.status == ParticipantStatus.admitted
     lk_token = None
     lk_url = None
     if admitted and not klass.mediasoup_enabled:
         connection = class_connection(klass)
-        can_publish = is_host or klass.status == ClassStatus.live
+        sources = None if participant.user_id == klass.host_id else screen_sharing.publish_sources(
+            participant, participant.screen_share_status == "approved",
+        )
+        can_publish = (is_host or klass.status == ClassStatus.live) and (sources is None or bool(sources))
         lk_token = livekit_svc.build_token(
             identity=participant.identity,
             name=participant.display_name,
@@ -309,13 +357,14 @@ def _join_payload(db: DbSession, participant: ClassParticipant, klass: Class, is
             can_publish=can_publish,
             can_subscribe=True,
             room_admin=is_host,
-            can_publish_sources=None if participant.user_id == klass.host_id else ["camera", "microphone"],
-            metadata=_participant_metadata(db, participant),
+            can_publish_sources=sources,
+            metadata=_participant_metadata(participant, account),
             connection=connection,
         )
         lk_url = connection.public_url
     return JoinOut(
         participant=ParticipantOut.model_validate(participant),
+        display_name_locked=name_locked,
         class_id=klass.id,
         status=participant.status.value,
         livekit_url=lk_url,
@@ -368,7 +417,10 @@ async def _guest_participant(
     participant = _previous_guest(db, klass.id, user, request, enforce_admission=True)
     if not klass.waiting_room and not klass.mediasoup_enabled:
         await livekit_pool.assign_room(db, klass)
-    if participant:
+    profile_name = _classroom_profile_name(klass, user)
+    if profile_name is not None:
+        participant = _upsert_participant(db, klass, user, profile_name, ParticipantRole.guest)
+    elif participant:
         participant.display_name = name.strip() or participant.display_name
         participant.last_seen_at = utcnow()
     else:
@@ -411,6 +463,10 @@ async def join_by_invite(payload: InviteJoinIn, user: OptionalUser, db: DbSessio
         join_limiter.check(f"invite:{ip}")
         raise HTTPException(status_code=403, detail="This guest link is unavailable or expired")
     join_limiter.check(f"invite:{klass.id}:{ip}", limit=max(20, 2 * (klass.livekit_seats or 30)))
+    if _classroom_profile_name(klass, user) is not None:
+        return await join_class(
+            klass.id, JoinIn(display_name=payload.display_name, invite_token=token), user, db, request, response,
+        )
     return await _guest_participant(db, klass, payload.display_name, user, request, response, invitation)
 
 
@@ -448,9 +504,11 @@ async def join_class(
     if is_host and klass.status == ClassStatus.scheduled:
         klass.status = ClassStatus.live
         klass.started_at = utcnow()
+        classroom_started(db, klass)
     if is_host and klass.status == ClassStatus.live:
         start_tracking(db, klass)
-    participant = _upsert_participant(db, klass, user, payload.display_name.strip(), role)
+    name = _classroom_profile_name(klass, user) or payload.display_name.strip()
+    participant = _upsert_participant(db, klass, user, name, role)
     audit(db, "class.join", actor_id=user.id, class_id=klass.id, status=participant.status.value)
     db.commit()
     return _join_payload(db, participant, klass, is_host)
@@ -492,6 +550,9 @@ def resume_class(
 @router.patch("/{class_id}/me", response_model=ParticipantOut)
 async def change_display_name(class_id: uuid.UUID, payload: ParticipantNameIn, ctx: ParticipantContext, db: DbSession):
     participant, klass = ctx
+    account = db.get(User, participant.user_id) if participant.user_id else None
+    if _classroom_profile_name(klass, account) is not None:
+        raise HTTPException(status_code=403, detail="Classroom sessions use your profile name")
     name = payload.display_name.strip()
     if not name:
         raise HTTPException(status_code=422, detail="Enter a display name")
@@ -581,7 +642,7 @@ async def decide_screen_share(
             raise HTTPException(status_code=409, detail="This screen-share request has already changed")
         try:
             if action == "approve":
-                await livekit_svc.set_screen_share(livekit_svc.room_name(str(klass.id)), participant.identity, True, class_connection(klass))
+                await screen_sharing.apply_publish_permissions(participant, True)
                 participant.screen_share_status = "approved"
             elif action == "revoke":
                 await screen_sharing.revoke(participant)
@@ -690,6 +751,71 @@ async def moderate_participant(
     raise HTTPException(status_code=400, detail="Unknown action")
 
 
+def _media_lock_state(klass: Class, participants: list[ClassParticipant]) -> dict:
+    return {
+        "mic_locked": klass.mic_locked,
+        "camera_locked": klass.camera_locked,
+        "participants": {
+            str(person.id): {"mic_locked": person.mic_locked, "camera_locked": person.camera_locked}
+            for person in participants
+        },
+    }
+
+
+def _media_lock_targets(klass: Class):
+    return select(ClassParticipant).where(
+        ClassParticipant.class_id == klass.id,
+        ClassParticipant.role.in_((ParticipantRole.student, ParticipantRole.guest)),
+    )
+
+
+@router.get("/{class_id}/media-locks")
+def media_locks(class_id: uuid.UUID, user: CurrentUser, db: DbSession):
+    klass = get_managed_class(db, class_id, user)
+    if klass.host_id != user.id:
+        raise HTTPException(403, "Only the host can manage media locks")
+    return _media_lock_state(klass, list(db.scalars(_media_lock_targets(klass))))
+
+
+@router.put("/{class_id}/media-locks/{device}")
+async def set_media_lock(
+    class_id: uuid.UUID, device: Literal["mic", "camera"], locked: bool,
+    user: CurrentUser, db: DbSession, participant_id: uuid.UUID | None = None,
+):
+    klass = get_managed_class(db, class_id, user)
+    if klass.host_id != user.id:
+        raise HTTPException(403, "Only the host can manage media locks")
+    if klass.status != ClassStatus.live or klass.mediasoup_enabled:
+        raise HTTPException(409, "Media locks are available in live LiveKit sessions")
+    query = _media_lock_targets(klass)
+    target = query.where(ClassParticipant.id == participant_id) if participant_id else query
+    participants = list(db.scalars(target))
+    if participant_id and not participants:
+        raise HTTPException(404, "Participant not found")
+    attr = f"{device}_locked"
+    if participant_id is None:
+        setattr(klass, attr, locked)
+    for person in participants:
+        setattr(person, attr, locked)
+    audit(db, "class.media_lock", actor_id=user.id, class_id=klass.id, device=device,
+          locked=locked, participant=str(participant_id) if participant_id else None)
+    db.commit()
+    failed = False
+    for person in participants:
+        if person.status != ParticipantStatus.admitted:
+            continue
+        async with screen_sharing.participant_lock(person.id):
+            db.refresh(person)
+            try:
+                await screen_sharing.apply_publish_permissions(person, person.screen_share_status == "approved")
+            except TwirpError as exc:
+                if exc.code != "not_found":
+                    failed = True
+    if failed:
+        raise HTTPException(502, "Media permissions could not be updated for everyone. Try again.")
+    return _media_lock_state(klass, list(db.scalars(query)))
+
+
 @router.post("/{class_id}/lock")
 async def lock_room(class_id: uuid.UUID, user: CurrentUser, db: DbSession, locked: bool = True):
     klass = get_managed_class(db, class_id, user)
@@ -724,10 +850,18 @@ async def close_class(db, klass: Class):
     room = livekit_svc.room_name(str(klass.id))
     klass.status = ClassStatus.ended
     klass.ended_at = utcnow()
+    egress_ids = finish_room_capture(db, klass)
     db.commit()
     await hub.broadcast(str(klass.id), {"type": "ended"})
     if not klass.mediasoup_enabled:
-        await livekit_svc.delete_room(room, class_connection(klass))
+        connection = class_connection(klass)
+        for egress_id in egress_ids:
+            try:
+                await livekit_svc.stop_recording(egress_id, connection)
+            except TwirpError:
+                # The provider may already be finalizing this capture.
+                pass
+        await livekit_svc.delete_room(room, connection)
 
 
 @router.post("/{class_id}/livekit/token", response_model=LiveKitTokenOut)
@@ -735,8 +869,13 @@ def refresh_livekit_token(class_id: uuid.UUID, ctx: ParticipantContext, db: DbSe
     participant, klass = ctx
     if participant.status != ParticipantStatus.admitted or klass.mediasoup_enabled:
         raise HTTPException(status_code=403, detail="LiveKit access is unavailable for this participant")
+    account = db.get(User, participant.user_id) if participant.user_id else None
+    _sync_profile_name(db, klass, participant, account)
     is_host = participant.role in HOST_ROLES
-    can_publish = is_host or klass.status == ClassStatus.live
+    sources = None if participant.user_id == klass.host_id else screen_sharing.publish_sources(
+        participant, participant.screen_share_status == "approved",
+    )
+    can_publish = (is_host or klass.status == ClassStatus.live) and (sources is None or bool(sources))
     connection = class_connection(klass)
     token = livekit_svc.build_token(
         identity=participant.identity,
@@ -745,8 +884,8 @@ def refresh_livekit_token(class_id: uuid.UUID, ctx: ParticipantContext, db: DbSe
         can_publish=can_publish,
         can_subscribe=True,
         room_admin=is_host,
-        can_publish_sources=None if participant.user_id == klass.host_id else ["camera", "microphone"],
-        metadata=_participant_metadata(db, participant),
+        can_publish_sources=sources,
+        metadata=_participant_metadata(participant, account),
         connection=connection,
     )
     return LiveKitTokenOut(url=connection.public_url, token=token, can_publish=can_publish, can_subscribe=True, room_admin=is_host)

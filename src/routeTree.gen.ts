@@ -16,6 +16,8 @@ import { Route as JoinRouteImport } from './routes/join'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as ProfileRouteImport } from './routes/profile'
 import { Route as RegisterRouteImport } from './routes/register'
+import { Route as ResetPasswordRouteImport } from './routes/reset-password'
+import { Route as WhiteboardRouteImport } from './routes/whiteboard'
 import { Route as ClassesIdRouteImport } from './routes/classes.$id'
 import { Route as ClassroomsIdRouteImport } from './routes/classrooms.$id'
 import { Route as JoinIndexRouteImport } from './routes/join.index'
@@ -58,6 +60,16 @@ const RegisterRoute = RegisterRouteImport.update({
   path: '/register',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ResetPasswordRoute = ResetPasswordRouteImport.update({
+  id: '/reset-password',
+  path: '/reset-password',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const WhiteboardRoute = WhiteboardRouteImport.update({
+  id: '/whiteboard',
+  path: '/whiteboard',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ClassesIdRoute = ClassesIdRouteImport.update({
   id: '/classes/$id',
   path: '/classes/$id',
@@ -97,6 +109,8 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/profile': typeof ProfileRoute
   '/register': typeof RegisterRoute
+  '/reset-password': typeof ResetPasswordRoute
+  '/whiteboard': typeof WhiteboardRoute
   '/classes/$id': typeof ClassesIdRoute
   '/classrooms/$id': typeof ClassroomsIdRoute
   '/join/$id': typeof JoinIdRoute
@@ -111,6 +125,8 @@ export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/profile': typeof ProfileRoute
   '/register': typeof RegisterRoute
+  '/reset-password': typeof ResetPasswordRoute
+  '/whiteboard': typeof WhiteboardRoute
   '/classes/$id': typeof ClassesIdRoute
   '/classrooms/$id': typeof ClassroomsIdRoute
   '/join/$id': typeof JoinIdRoute
@@ -127,6 +143,8 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/profile': typeof ProfileRoute
   '/register': typeof RegisterRoute
+  '/reset-password': typeof ResetPasswordRoute
+  '/whiteboard': typeof WhiteboardRoute
   '/classes/$id': typeof ClassesIdRoute
   '/classrooms/$id': typeof ClassroomsIdRoute
   '/join/$id': typeof JoinIdRoute
@@ -144,6 +162,8 @@ export interface FileRouteTypes {
     | '/login'
     | '/profile'
     | '/register'
+    | '/reset-password'
+    | '/whiteboard'
     | '/classes/$id'
     | '/classrooms/$id'
     | '/join/$id'
@@ -158,6 +178,8 @@ export interface FileRouteTypes {
     | '/login'
     | '/profile'
     | '/register'
+    | '/reset-password'
+    | '/whiteboard'
     | '/classes/$id'
     | '/classrooms/$id'
     | '/join/$id'
@@ -173,6 +195,8 @@ export interface FileRouteTypes {
     | '/login'
     | '/profile'
     | '/register'
+    | '/reset-password'
+    | '/whiteboard'
     | '/classes/$id'
     | '/classrooms/$id'
     | '/join/$id'
@@ -189,6 +213,8 @@ export interface RootRouteChildren {
   LoginRoute: typeof LoginRoute
   ProfileRoute: typeof ProfileRoute
   RegisterRoute: typeof RegisterRoute
+  ResetPasswordRoute: typeof ResetPasswordRoute
+  WhiteboardRoute: typeof WhiteboardRoute
   ClassesIdRoute: typeof ClassesIdRoute
   ClassroomsIdRoute: typeof ClassroomsIdRoute
   LobbyIdRoute: typeof LobbyIdRoute
@@ -244,6 +270,20 @@ declare module '@tanstack/react-router' {
       path: '/register'
       fullPath: '/register'
       preLoaderRoute: typeof RegisterRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/reset-password': {
+      id: '/reset-password'
+      path: '/reset-password'
+      fullPath: '/reset-password'
+      preLoaderRoute: typeof ResetPasswordRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/whiteboard': {
+      id: '/whiteboard'
+      path: '/whiteboard'
+      fullPath: '/whiteboard'
+      preLoaderRoute: typeof WhiteboardRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/classes/$id': {
@@ -311,6 +351,8 @@ const rootRouteChildren: RootRouteChildren = {
   LoginRoute: LoginRoute,
   ProfileRoute: ProfileRoute,
   RegisterRoute: RegisterRoute,
+  ResetPasswordRoute: ResetPasswordRoute,
+  WhiteboardRoute: WhiteboardRoute,
   ClassesIdRoute: ClassesIdRoute,
   ClassroomsIdRoute: ClassroomsIdRoute,
   LobbyIdRoute: LobbyIdRoute,

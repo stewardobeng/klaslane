@@ -1,7 +1,8 @@
-import { AttendanceReport } from "@/components/app/AttendanceReport";
+import { PrivateNotes } from "@/components/app/PrivateNotes";
 import { useSession } from "@/lib/session";
 import { openLobbyInTab, openSessionTab } from "@/lib/session-tab";
 import { RecordingTranscription } from "@/components/app/RecordingTranscription";
+import { LessonRecap } from "@/components/app/LessonRecap";
 import { MobileActions } from "@/components/app/MobileActions";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { createFileRoute, Link } from "@tanstack/react-router";
@@ -32,7 +33,7 @@ import {
 } from "@/lib/api";
 
 export const Route = createFileRoute("/classes/$id")({
-  head: () => ({ meta: [{ title: "Class — Chalkline" }] }),
+  head: () => ({ meta: [{ title: "Class — Klaslane" }] }),
   component: () => (
     <RequireUser>
       <AppShell active={null}>
@@ -50,7 +51,7 @@ function ClassDetail() {
     const tab = openSessionTab();
     setRestarting(true);
     try {
-      const meeting = await api.restartMeeting(id);
+      const meeting = await api.restartSession(id);
       openLobbyInTab(tab, meeting.id);
     } catch (error) {
       tab?.close();
@@ -155,6 +156,7 @@ function ClassDetail() {
 
   const waiting = people.filter((p) => p.status === "waiting");
   const admitted = people.filter((p) => p.status === "admitted");
+  const recap = Boolean(klass.classroom_id && klass.status === "ended");
 
   return (
     <div className="space-y-6">
@@ -209,7 +211,7 @@ function ClassDetail() {
       </div>
 
       <div className="grid gap-5 lg:grid-cols-3">
-        <section className="rounded-2xl border bg-card p-5 lg:col-span-2">
+        <section className={`rounded-2xl border bg-card p-5 ${recap ? "lg:col-span-3" : "lg:col-span-2"}`}>
           <h2 className="text-lg font-bold tracking-tight">About this class</h2>
           <p className="mt-2 text-sm leading-relaxed">
             {klass.description || "No description provided."}
@@ -244,7 +246,7 @@ function ClassDetail() {
               </dd>
             </div>
           </dl>
-          {klass.status !== "ended" && (
+          {klass.is_host && klass.status !== "ended" && (
             <div className="mt-6 flex flex-wrap gap-2 border-t pt-4">
               <Button size="sm" variant="outline" onClick={() => lock(!klass.room_locked)}>
                 <Lock className="mr-2 size-3.5" /> {klass.room_locked ? "Unlock room" : "Lock room"}
@@ -268,9 +270,7 @@ function ClassDetail() {
           )}
         </section>
 
-        {klass.is_host && klass.classroom_id && <AttendanceReport classId={id} live={klass.status === "live"} />}
-
-        <section className="rounded-2xl border bg-card p-5">
+        <section className={`rounded-2xl border bg-card p-5 ${recap ? "lg:col-span-2" : ""}`}>
           <h2 className="text-lg font-bold tracking-tight">Recordings</h2>
           {recordings.length === 0 && (
             <p className="mt-3 text-sm text-muted-foreground">
@@ -315,15 +315,25 @@ function ClassDetail() {
                   )}
                 </div>
                 {r.status === "completed" && (
-                  <RecordingTranscription recordingId={r.id} canStart={klass.is_host} />
+                  <RecordingTranscription recordingId={r.id} canStart={klass.is_host} playback={recap} />
                 )}
               </li>
             ))}
           </ul>
         </section>
+        {recap && klass.classroom_id && (
+          <LessonRecap classId={id} classroomId={klass.classroom_id} canManage={klass.is_host} />
+        )}
       </div>
 
-      <div className="grid gap-5 lg:grid-cols-2">
+      {(klass.is_meeting || recap) && user && (
+        <section className="rounded-2xl border bg-card p-5" id="my-notes">
+          <h2 className="mb-3 text-lg font-bold tracking-tight">My notes</h2>
+          <PrivateNotes key={`${user.id}:${id}`} classId={id} userId={user.id} />
+        </section>
+      )}
+
+      {!recap && <div className="grid gap-5 lg:grid-cols-2">
         <section className="rounded-2xl border bg-card p-5">
           <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight">
             <Radio className="size-4" /> Waiting room
@@ -389,9 +399,9 @@ function ClassDetail() {
             ))}
           </ul>
         </section>
-      </div>
+      </div>}
 
-      <p className="text-sm text-muted-foreground">
+      {!recap && <p className="text-sm text-muted-foreground">
         Need the student view?{" "}
         <Link
           to="/lobby/$id"
@@ -402,7 +412,7 @@ function ClassDetail() {
         >
           Open the pre-join lobby
         </Link>
-      </p>
+      </p>}
     </div>
   );
 }

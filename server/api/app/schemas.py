@@ -18,11 +18,23 @@ class RegisterIn(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=200)
     role: Literal["student", "instructor"] = "student"
+    classroom_code: str | None = Field(default=None, max_length=24)
+    instructor_code: SecretStr | None = Field(default=None, max_length=128)
 
 
 class LoginIn(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=200)
+    classroom_code: str | None = Field(default=None, max_length=24)
+
+
+class ForgotPasswordIn(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordIn(BaseModel):
+    token: SecretStr = Field(min_length=32, max_length=128)
+    password: SecretStr = Field(min_length=8, max_length=200)
 
 
 class UserOut(ORMModel):
@@ -140,6 +152,7 @@ class ClassUpdateIn(BaseModel):
     description: str | None = Field(default=None, max_length=4000)
     start_at: datetime | None = None
     duration_min: int | None = Field(default=None, ge=5, le=480)
+    allow_guests: bool | None = None
     waiting_room: bool | None = None
     recording_enabled: bool | None = None
 
@@ -210,6 +223,7 @@ class InviteJoinIn(BaseModel):
 
 class JoinOut(BaseModel):
     participant: ParticipantOut
+    display_name_locked: bool = False
     class_id: uuid.UUID
     status: str
     participant_token: str | None = None
@@ -311,6 +325,9 @@ class RecordingOut(ORMModel):
     size_bytes: int | None
     duration_sec: int | None
     started_at: datetime
+    paused_at: datetime | None = None
+    elapsed_before_sec: int = 0
+    continuation_of: uuid.UUID | None = None
     ended_at: datetime | None
     error: str | None = None
 

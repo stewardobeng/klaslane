@@ -24,6 +24,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { api, formatWhen, type Classroom, type Klass } from "@/lib/api";
 import { useSession } from "@/lib/session";
+import { SchoolWorkspaces } from "@/components/app/SchoolWorkspaces";
 import { openLobbyInTab, openSessionTab } from "@/lib/session-tab";
 
 export const Route = createFileRoute("/dashboard")({
@@ -32,11 +33,11 @@ export const Route = createFileRoute("/dashboard")({
   ): { view?: Exclude<WorkspaceView, "overview">; action?: DashboardAction } => {
     const { view, action } = search;
     return {
-      ...((view === "classrooms" || view === "meetings") && { view }),
+      ...((view === "classrooms" || view === "meetings" || view === "schools") && { view }),
       ...((action === "classroom" || action === "enroll" || action === "meeting") && { action }),
     };
   },
-  head: () => ({ meta: [{ title: "Dashboard — Chalkline" }] }),
+  head: () => ({ meta: [{ title: "Dashboard — Klaslane" }] }),
   component: () => (
     <RequireUser>
       <Workspace />
@@ -80,6 +81,7 @@ function Workspace() {
     queryKey: ["workspace-sessions", user?.id],
     queryFn: () => api.classes("mine"),
   });
+  const schools = useQuery({ queryKey: ["schools", user?.id], queryFn: api.schools });
   const permissions = useMeetingPermissions();
   const canStartMeeting = user?.role !== "student" || permissions.data?.some((row) => row.state === "approved");
   const canTeach = user?.role === "instructor" || user?.role === "admin";
@@ -96,7 +98,7 @@ function Workspace() {
     view === "overview" ? orderedClassrooms.slice(0, overviewLimit) : orderedClassrooms;
   const meetings =
     sessions.data
-      ?.filter((session) => session.is_meeting && session.is_host)
+      ?.filter((session) => session.is_meeting)
       .sort((a, b) => Number(b.status === "live") - Number(a.status === "live")) ?? [];
   const earlier =
     sessions.data?.filter((session) => !session.is_meeting && !session.classroom_id) ?? [];
@@ -146,6 +148,7 @@ function Workspace() {
           title: field("title"),
           subject: field("subject"),
           description: field("description"),
+          ...(field("school") && { school_id: field("school") }),
         });
         void cache.invalidateQueries({ queryKey: ["classrooms"] });
         await navigate({ to: "/classrooms/$id", params: { id: classroom.id } });
@@ -176,6 +179,10 @@ function Workspace() {
       setBusy(false);
     }
   }
+
+  if (view === "schools" && user) return (
+    <AppShell active="schools"><SchoolWorkspaces user={user} options={schools} /></AppShell>
+  );
 
   return (
     <AppShell active={view} onAction={open}>
@@ -363,6 +370,15 @@ function Workspace() {
               )}
               {action === "classroom" && (
                 <>
+                  {Boolean(schools.data?.length) && (
+                    <div className="space-y-2">
+                      <Label htmlFor="workspace-school">School</Label>
+                      <select id="workspace-school" name="school" className="h-10 w-full rounded-lg border bg-card px-3 text-sm">
+                        <option value="">Personal classroom</option>
+                        {schools.data?.map((school) => <option key={school.id} value={school.id}>{school.name}</option>)}
+                      </select>
+                    </div>
+                  )}
                   <div className="space-y-2">
                     <Label htmlFor="workspace-subject">Subject</Label>
                     <Input id="workspace-subject" name="subject" maxLength={120} />
@@ -458,12 +474,15 @@ function SessionList({
           <div className="min-w-0 flex-1">
             <p className="text-sm font-bold wrap-anywhere sm:text-base">{session.title}</p>
             <p className="mt-0.5 text-xs text-muted-foreground sm:text-sm">
-              {session.is_meeting && session.status !== "ended"
+              {session.is_meeting && session.status !== "ended" && session.join_code
                 ? `Code ${session.join_code}`
                 : formatWhen(session.start_at)}
             </p>
           </div>
-          <StatusPill status={session.status} />
+          <StatusPill
+            status={session.status}
+            {...(session.is_meeting && session.status === "live" ? { tone: "danger" } : {})}
+          />
           <Button variant="outline" size="sm" asChild>
             <Link
               to="/classes/$id"
@@ -473,6 +492,13 @@ function SessionList({
               Open <ArrowRight className="hidden sm:block" aria-hidden="true" />
             </Link>
           </Button>
+          {session.is_meeting && session.status === "ended" && (
+            <Button variant="ghost" size="sm" asChild>
+              <Link to="/classes/$id" params={{ id: session.id }} hash="my-notes" aria-label={`Notes for ${session.title}`}>
+                Notes
+              </Link>
+            </Button>
+          )}
           {session.is_host && onDelete && (
             <Button
               type="button"

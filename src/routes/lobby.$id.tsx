@@ -1,4 +1,12 @@
-import { microphoneCapture } from "@/lib/call-audio";
+import {
+  microphoneCapture,
+  microphoneMode,
+  canRetryMicrophoneCapture,
+  type MicrophoneMode,
+  waitForMicrophoneInput,
+} from "@/lib/call-audio";
+import { MicrophoneLevel } from "@/components/app/MicrophoneLevel";
+import { LobbyConnectionCheck } from "@/components/app/LobbyConnectionCheck";
 import { ThemeToggle } from "@/components/app/ThemeToggle";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
@@ -24,151 +32,47 @@ import {
 import { checkSpeaker, supportsSpeakerSelection, useSpeakerTest } from "@/lib/speaker";
 
 export const Route = createFileRoute("/lobby/$id")({
-  head: () => ({ meta: [{ title: "Pre-join — Chalkline" }] }),
+  head: () => ({ meta: [{ title: "Pre-join — Klaslane" }] }),
   component: Lobby,
 });
 
-function microphoneConstraints(deviceId?: string): MediaStreamConstraints {
+function microphoneConstraints(deviceId: string, mode: MicrophoneMode): MediaStreamConstraints {
   return {
     audio: {
-      ...microphoneCapture,
+      ...microphoneCapture(mode),
       ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
     },
   };
 }
 
-async function captureDevice(kind: "camera" | "microphone", deviceId: string, fallback: boolean) {
-  const capture = (id: string) =>
-    navigator.mediaDevices.getUserMedia(
+async function captureDevice(
+  kind: "camera" | "microphone",
+  deviceId: string,
+  fallback: boolean,
+  mode: MicrophoneMode = "standard",
+) {
+  const capture = async (id: string) => {
+    const stream = await navigator.mediaDevices.getUserMedia(
       kind === "camera"
         ? { video: id ? { deviceId: { exact: id } } : true }
-        : microphoneConstraints(id),
+        : microphoneConstraints(id, mode),
     );
+    if (kind === "microphone") {
+      try {
+        await waitForMicrophoneInput(stream);
+      } catch (error) {
+        stream.getTracks().forEach((track) => track.stop());
+        throw error;
+      }
+    }
+    return stream;
+  };
   try {
     return { input: await capture(deviceId), deviceId };
   } catch (error) {
-    if (
-      !deviceId ||
-      !fallback ||
-      !(error instanceof DOMException) ||
-      !["NotFoundError", "OverconstrainedError", "NotReadableError"].includes(error.name)
-    )
-      throw error;
+    if (!deviceId || !fallback || !canRetryMicrophoneCapture(error)) throw error;
     return { input: await capture(""), deviceId: "" };
   }
-}
-
-function setMeterLevel(meter: HTMLDivElement | null, level: number) {
-  const percent = Math.round(level);
-  meter?.style.setProperty("--mic-level", `${percent}%`);
-  meter?.setAttribute("aria-valuenow", String(percent));
-}
-
-function microphoneLevel(analyser: AnalyserNode, samples: Float32Array<ArrayBuffer>) {
-  analyser.getFloatTimeDomainData(samples);
-  const power = samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length;
-  const decibels = 10 * Math.log10(power);
-  return Math.max(0, Math.min(100, ((decibels + 54) / 54) * 100));
-}
-
-function MicrophoneLevel({ track }: { track: MediaStreamTrack | null }) {
-  const leftMeter = useRef<HTMLDivElement>(null);
-  const rightMeter = useRef<HTMLDivElement>(null);
-  const channelCount = track?.getSettings().channelCount ?? 1;
-
-  useEffect(() => {
-    const leftElement = leftMeter.current;
-    const rightElement = rightMeter.current;
-    setMeterLevel(leftElement, 0);
-    setMeterLevel(rightElement, 0);
-    if (!track || !window.AudioContext) return;
-
-    const context = new AudioContext();
-    const source = context.createMediaStreamSource(new MediaStream([track]));
-    const splitter = context.createChannelSplitter(2);
-    const left = context.createAnalyser();
-    const right = channelCount > 1 ? context.createAnalyser() : left;
-    left.fftSize = right.fftSize = 1024;
-    source.connect(splitter);
-    splitter.connect(left, 0);
-    if (right !== left) splitter.connect(right, 1);
-
-    const samples = new Float32Array(left.fftSize);
-    let leftLevel = 0;
-    let rightLevel = 0;
-    const timer = window.setInterval(() => {
-      const liveLeft = microphoneLevel(left, samples);
-      const liveRight = right === left ? liveLeft : microphoneLevel(right, samples);
-      leftLevel = Math.max(liveLeft, leftLevel - 9);
-      rightLevel = Math.max(liveRight, rightLevel - 9);
-      setMeterLevel(leftElement, leftLevel);
-      setMeterLevel(rightElement, rightLevel);
-    }, 70);
-
-    const resume = () => {
-      if (context.state === "suspended") void context.resume().catch(() => undefined);
-    };
-    resume();
-    window.addEventListener("pointerdown", resume);
-    window.addEventListener("keydown", resume);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener("pointerdown", resume);
-      window.removeEventListener("keydown", resume);
-      source.disconnect();
-      splitter.disconnect();
-      void context.close().catch(() => undefined);
-    };
-  }, [track, channelCount]);
-
-  const mode = track
-    ? channelCount === 1
-      ? "Mono"
-      : channelCount === 2
-        ? "Stereo"
-        : `${channelCount} channels`
-    : "Mic off";
-
-  return (
-    <div className="min-w-0">
-      <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
-        <span className="font-medium">Mic level</span>
-        <span className="text-muted-foreground">{mode}</span>
-      </div>
-      <div className="grid grid-cols-[0.8rem_minmax(0,1fr)] items-center gap-x-2 gap-y-1.5">
-        {(
-          [
-            ["L", "Left microphone input level", leftMeter],
-            ["R", "Right microphone input level", rightMeter],
-          ] as const
-        ).map(([label, name, ref]) => (
-          <div key={label} className="contents">
-            <span
-              aria-hidden="true"
-              className="font-mono text-[10px] leading-none text-muted-foreground"
-            >
-              {label}
-            </span>
-            <div
-              ref={ref}
-              role="meter"
-              aria-label={name}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={0}
-              className="mic-level-track h-2.5 min-w-0"
-            >
-              <span className="mic-level-fill" aria-hidden="true">
-                {Array.from({ length: 24 }, (_, index) => (
-                  <span key={index} />
-                ))}
-              </span>
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
 }
 
 function Lobby() {
@@ -240,7 +144,11 @@ function LobbyPreview() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const [klass, setKlass] = useState<Klass | null>(null);
-  const [name, setName] = useCallDisplayName(owner, saved?.participant.display_name);
+  const [preferredName, setName] = useCallDisplayName(owner, saved?.participant.display_name);
+  const nameLocked =
+    user?.role === "student" && Boolean(klass?.classroom_id || saved?.display_name_locked);
+  const checkingName = user?.role === "student" && !klass;
+  const name = user && (nameLocked || checkingName) ? user.name : preferredName;
   const [camOn, setCamOn] = useState(false);
   const [microphone, setMicrophoneTrack] = useState<MediaStreamTrack | null>(null);
   const [previewReady, setPreviewReady] = useState(false);
@@ -311,7 +219,11 @@ function LobbyPreview() {
     setSpeakerId(preferredSpeaker);
     setMediaError("");
     const mediaDevices = navigator.mediaDevices;
-    const onDeviceChange = () => void refreshDevices(stream);
+    let deviceRefresh: number | undefined;
+    const onDeviceChange = () => {
+      window.clearTimeout(deviceRefresh);
+      deviceRefresh = window.setTimeout(() => void refreshDevices(stream), 300);
+    };
     mediaDevices?.addEventListener("devicechange", onDeviceChange);
 
     async function preview() {
@@ -320,7 +232,12 @@ function LobbyPreview() {
           ? captureDevice("camera", preferredCamera, true)
           : undefined,
         media?.microphone !== false && mediaDevices
-          ? captureDevice("microphone", preferredMicrophone, true)
+          ? captureDevice(
+              "microphone",
+              preferredMicrophone,
+              true,
+              microphoneMode(preferences.microphoneMode),
+            )
           : undefined,
       ]);
       const openedCamera = camera.status === "fulfilled" ? camera.value : undefined;
@@ -358,6 +275,7 @@ function LobbyPreview() {
     }
     void preview();
     return () => {
+      window.clearTimeout(deviceRefresh);
       mediaDevices?.removeEventListener("devicechange", onDeviceChange);
       streamRef.current = null;
       stream.getTracks().forEach((track) => track.stop());
@@ -419,7 +337,12 @@ function LobbyPreview() {
 
     setSwitchingMicrophone(true);
     try {
-      const selected = await captureDevice("microphone", deviceId, !remember);
+      const selected = await captureDevice(
+        "microphone",
+        deviceId,
+        !remember,
+        microphoneMode(readCallPreferences(owner).microphoneMode),
+      );
       const [track] = selected.input.getAudioTracks();
       if (!track) throw new Error("No microphone track");
       if (streamRef.current !== stream) {
@@ -486,7 +409,7 @@ function LobbyPreview() {
           speakerId,
         },
       });
-      if (name.trim())
+      if (!join.display_name_locked && name.trim())
         rememberCallPreferences(owner, { displayName: join.participant.display_name });
       stopSpeakerTest();
       streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -584,102 +507,105 @@ function LobbyPreview() {
               Camera, microphone, and speaker
             </summary>
             <div className="grid gap-3 px-3 pb-3 pt-1 sm:px-4 md:pt-3">
-            <div className="grid items-center gap-2 min-[385px]:grid-cols-[7rem_minmax(0,1fr)]">
-              <Label htmlFor="microphone">Microphone</Label>
-              <select
-                id="microphone"
-                className="h-10 min-w-0 w-full rounded-lg border border-input bg-card px-2.5 text-sm disabled:bg-muted disabled:text-muted-foreground"
-                value={microphoneId}
-                disabled={!previewReady || switchingMicrophone || busy}
-                onChange={(event) => {
-                  const deviceId = event.target.value;
-                  if (microphone) void setMicrophone(true, deviceId, true);
-                  else {
-                    setMicrophoneId(deviceId);
-                    setMediaError("");
-                    if (owner !== undefined)
-                      rememberCallPreferences(owner, { microphoneId: deviceId });
-                  }
-                }}
-              >
-                <option value="">System default</option>
-                {microphoneId &&
-                  !microphones.some((device) => device.deviceId === microphoneId) && (
-                    <option value={microphoneId}>Previously selected microphone</option>
-                  )}
-                {microphones.map((device, index) => (
-                  <option key={device.deviceId} value={device.deviceId}>
-                    {device.label || `Microphone ${index + 1}`}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="grid items-center gap-2 min-[385px]:grid-cols-[7rem_minmax(0,1fr)]">
-              <Label htmlFor="camera">Camera</Label>
-              <select
-                id="camera"
-                className="h-10 min-w-0 w-full rounded-lg border border-input bg-card px-2.5 text-sm disabled:bg-muted disabled:text-muted-foreground"
-                value={cameraId}
-                disabled={!previewReady || switchingCamera || busy}
-                onChange={(event) => {
-                  const deviceId = event.target.value;
-                  if (camOn) void setCamera(true, deviceId, true);
-                  else {
-                    setCameraId(deviceId);
-                    setMediaError("");
-                    if (owner !== undefined) rememberCallPreferences(owner, { cameraId: deviceId });
-                  }
-                }}
-              >
-                <option value="">System default</option>
-                {cameraId && !cameras.some((device) => device.deviceId === cameraId) && (
-                  <option value={cameraId}>Previously selected camera</option>
-                )}
-                {cameras.map((device, index) => (
-                  <option key={device.deviceId} value={device.deviceId}>
-                    {device.label || `Camera ${index + 1}`}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="grid items-center gap-2 min-[385px]:grid-cols-[7rem_minmax(0,1fr)]">
-              <Label htmlFor="speaker">Speaker</Label>
-              <div className="flex min-w-0 gap-2">
+              <div className="grid items-center gap-2 min-[385px]:grid-cols-[7rem_minmax(0,1fr)]">
+                <Label htmlFor="microphone">Microphone</Label>
                 <select
-                  id="speaker"
-                  className="h-10 w-full min-w-0 rounded-lg border border-input bg-card px-2.5 text-sm disabled:bg-muted disabled:text-muted-foreground"
-                  value={speakerId}
-                  disabled={!canChooseSpeaker || !previewReady || switchingSpeaker || busy}
-                  onChange={(event) => void selectSpeaker(event.target.value)}
+                  id="microphone"
+                  className="h-10 min-w-0 w-full rounded-lg border border-input bg-card px-2.5 text-sm disabled:bg-muted disabled:text-muted-foreground"
+                  value={microphoneId}
+                  disabled={!previewReady || switchingMicrophone || busy}
+                  onChange={(event) => {
+                    const deviceId = event.target.value;
+                    if (microphone) void setMicrophone(true, deviceId, true);
+                    else {
+                      setMicrophoneId(deviceId);
+                      setMediaError("");
+                      if (owner !== undefined)
+                        rememberCallPreferences(owner, { microphoneId: deviceId });
+                    }
+                  }}
                 >
                   <option value="">System default</option>
-                  {speakerId && !speakers.some((device) => device.deviceId === speakerId) && (
-                    <option value={speakerId}>Previously selected speaker</option>
-                  )}
-                  {speakers.map((device, index) => (
+                  {microphoneId &&
+                    !microphones.some((device) => device.deviceId === microphoneId) && (
+                      <option value={microphoneId} disabled>
+                        Selected microphone unavailable
+                      </option>
+                    )}
+                  {microphones.map((device, index) => (
                     <option key={device.deviceId} value={device.deviceId}>
-                      {device.label || `Speaker ${index + 1}`}
+                      {device.label || `Microphone ${index + 1}`}
                     </option>
                   ))}
                 </select>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="h-auto shrink-0"
-                  size="sm"
-                  aria-label="Test speaker"
-                  disabled={!previewReady || switchingSpeaker || testing || busy}
-                  onClick={() => {
-                    setMediaError("");
-                    void playSpeakerTest(speakerId).catch(() =>
-                      setMediaError("Could not play the test sound."),
-                    );
+              </div>
+              <div className="grid items-center gap-2 min-[385px]:grid-cols-[7rem_minmax(0,1fr)]">
+                <Label htmlFor="camera">Camera</Label>
+                <select
+                  id="camera"
+                  className="h-10 min-w-0 w-full rounded-lg border border-input bg-card px-2.5 text-sm disabled:bg-muted disabled:text-muted-foreground"
+                  value={cameraId}
+                  disabled={!previewReady || switchingCamera || busy}
+                  onChange={(event) => {
+                    const deviceId = event.target.value;
+                    if (camOn) void setCamera(true, deviceId, true);
+                    else {
+                      setCameraId(deviceId);
+                      setMediaError("");
+                      if (owner !== undefined)
+                        rememberCallPreferences(owner, { cameraId: deviceId });
+                    }
                   }}
                 >
-                  <Volume2 className="size-4" /> {testing ? "Playing…" : "Test"}
-                </Button>
+                  <option value="">System default</option>
+                  {cameraId && !cameras.some((device) => device.deviceId === cameraId) && (
+                    <option value={cameraId}>Previously selected camera</option>
+                  )}
+                  {cameras.map((device, index) => (
+                    <option key={device.deviceId} value={device.deviceId}>
+                      {device.label || `Camera ${index + 1}`}
+                    </option>
+                  ))}
+                </select>
               </div>
-            </div>
+              <div className="grid items-center gap-2 min-[385px]:grid-cols-[7rem_minmax(0,1fr)]">
+                <Label htmlFor="speaker">Speaker</Label>
+                <div className="flex min-w-0 gap-2">
+                  <select
+                    id="speaker"
+                    className="h-10 w-full min-w-0 rounded-lg border border-input bg-card px-2.5 text-sm disabled:bg-muted disabled:text-muted-foreground"
+                    value={speakerId}
+                    disabled={!canChooseSpeaker || !previewReady || switchingSpeaker || busy}
+                    onChange={(event) => void selectSpeaker(event.target.value)}
+                  >
+                    <option value="">System default</option>
+                    {speakerId && !speakers.some((device) => device.deviceId === speakerId) && (
+                      <option value={speakerId}>Previously selected speaker</option>
+                    )}
+                    {speakers.map((device, index) => (
+                      <option key={device.deviceId} value={device.deviceId}>
+                        {device.label || `Speaker ${index + 1}`}
+                      </option>
+                    ))}
+                  </select>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="h-auto shrink-0"
+                    size="sm"
+                    aria-label="Test speaker"
+                    disabled={!previewReady || switchingSpeaker || testing || busy}
+                    onClick={() => {
+                      setMediaError("");
+                      void playSpeakerTest(speakerId).catch(() =>
+                        setMediaError("Could not play the test sound."),
+                      );
+                    }}
+                  >
+                    <Volume2 className="size-4" /> {testing ? "Playing…" : "Test"}
+                  </Button>
+                </div>
+              </div>
             </div>
           </details>
           {mediaError && (
@@ -714,15 +640,23 @@ function LobbyPreview() {
               <Input
                 id="display"
                 value={name}
+                readOnly={nameLocked || checkingName}
+                aria-describedby={nameLocked ? "display-name-hint" : undefined}
                 disabled={loading || busy || savedGuest || (!user && Boolean(saved))}
                 onChange={(event) => setName(event.target.value)}
               />
+              {nameLocked && (
+                <p id="display-name-hint" className="text-xs text-muted-foreground">
+                  This session uses your profile name.
+                </p>
+              )}
             </div>
             {awaitsAdmission && (
               <p className="text-sm text-muted-foreground">
                 The host will admit you from the waiting room.
               </p>
             )}
+            <LobbyConnectionCheck />
             {error && (
               <p
                 role="alert"

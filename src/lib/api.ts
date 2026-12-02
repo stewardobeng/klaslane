@@ -4,6 +4,30 @@ export const API_BASE = "/api/v1";
 
 export type Role = "admin" | "instructor" | "student";
 export type ClassStatus = "scheduled" | "live" | "ended" | "cancelled";
+export type CallHealthEvent =
+  | "connected" | "connect_failed" | "poor_connection" | "reconnected" | "microphone_failed";
+export type CallHealthReport = {
+  counts: Partial<Record<CallHealthEvent | "capacity_rejected" | "recording_start_failed", number>>;
+  recordings_ready: number;
+  recordings_failed: number;
+  recent: { event: string; class_title: string; at: string; duration_ms: number | null }[];
+  providers: {
+    id: string; name: string; capacity: number; room_limit: number;
+    reserved: number; connected: number; reachable: boolean;
+  }[];
+};
+export type School = {
+  id: string; name: string; slug: string; manages: boolean;
+  recording_retention_days: number | null;
+  sso_provider: "google" | "microsoft" | null;
+  sso_directory: string | null;
+  sso_client_id: string | null;
+};
+export type SchoolWorkspace = School & {
+  classrooms: { id: string; title: string; can_open: boolean }[];
+  members: { id: string; name: string; email: string; role: "admin" | "member" }[];
+  can_link_sso: boolean;
+};
 
 export type User = {
   id: string;
@@ -130,6 +154,7 @@ export type Classroom = {
   membership: "host" | "pending" | "approved" | "declined";
   enrollment_code: string | null;
   has_live_session: boolean;
+  can_edit?: boolean;
 };
 
 export type ClassroomMember = {
@@ -166,6 +191,13 @@ export type Participant = {
   joined_at: string | null;
 };
 
+export type MediaLockDevice = "mic" | "camera";
+export type MediaLocks = {
+  mic_locked: boolean;
+  camera_locked: boolean;
+  participants: Record<string, { mic_locked: boolean; camera_locked: boolean }>;
+};
+
 export type ShareStatus = "idle" | "requested" | "approved";
 export type ShareDecision = "approve" | "deny" | "revoke";
 export type ScreenShareState = {
@@ -176,6 +208,7 @@ export type ScreenShareState = {
 
 export type JoinResult = {
   participant: Participant;
+  display_name_locked?: boolean;
   class_id: string;
   status: string;
   participant_token: string | null;
@@ -229,6 +262,9 @@ export type Recording = {
   size_bytes: number | null;
   duration_sec: number | null;
   started_at: string;
+  paused_at?: string | null;
+  elapsed_before_sec?: number;
+  continuation_of?: string | null;
   ended_at: string | null;
   error: string | null;
 };
@@ -353,6 +389,17 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
 }
 
+export type SmtpConfiguration = {
+  host: string;
+  port: number;
+  security: "tls" | "starttls";
+  username: string;
+  from_email: string;
+  from_name: string;
+  has_password: boolean;
+};
+export type InstructorAuthorization = { email: string; expires_at: string; used_at: string | null };
+
 export const api = {
   // auth
   register: (body: {
@@ -360,9 +407,28 @@ export const api = {
     email: string;
     password: string;
     role: "student" | "instructor";
+    classroom_code?: string;
+    instructor_code?: string;
   }) => request<{ user: User }>("/auth/register", { method: "POST", body: JSON.stringify(body) }),
-  login: (body: { email: string; password: string }) =>
+  login: (body: { email: string; password: string; classroom_code?: string }) =>
     request<SignInResult>("/auth/login", { method: "POST", body: JSON.stringify(body) }),
+  forgotPassword: (email: string) =>
+    request<void>("/auth/forgot-password", { method: "POST", body: JSON.stringify({ email }) }),
+  resetPassword: (token: string, password: string) =>
+    request<void>("/auth/reset-password", {
+      method: "POST",
+      body: JSON.stringify({ token, password }),
+    }),
+  instructorCodes: () => request<InstructorAuthorization[]>("/admin/instructor-codes"),
+  issueInstructorCode: (email: string) =>
+    request<{ email: string; code: string; expires_at: string }>("/admin/instructor-codes", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  smtp: () => request<SmtpConfiguration | null>("/admin/smtp"),
+  saveSmtp: (body: Omit<SmtpConfiguration, "has_password"> & { password?: string }) =>
+    request<SmtpConfiguration>("/admin/smtp", { method: "PUT", body: JSON.stringify(body) }),
+  testSmtp: () => request<void>("/admin/smtp/test", { method: "POST" }),
   verifyLogin: (challenge: string, code: string, method?: VerificationMethod) =>
     request<{ user: User }>("/auth/login/verify", {
       method: "POST",
@@ -453,8 +519,10 @@ export const api = {
     request<void>(`/assignment-notifications/${id}/read`, { method: "POST" }),
   classrooms: () => request<Classroom[]>("/classrooms"),
   classroom: (id: string) => request<ClassroomDetail>(`/classrooms/${id}`),
-  createClassroom: (body: { title: string; subject: string; description: string }) =>
+  createClassroom: (body: { title: string; subject: string; description: string; school_id?: string }) =>
     request<Classroom>("/classrooms", { method: "POST", body: JSON.stringify(body) }),
+  updateClassroom: (id: string, body: Pick<Classroom, "title" | "subject" | "description">) =>
+    request<Classroom>(`/classrooms/${id}`, { method: "PUT", body: JSON.stringify(body) }),
   enroll: (code: string) =>
     request<Classroom>("/classrooms/enroll", { method: "POST", body: JSON.stringify({ code }) }),
   decideEnrollment: (id: string, memberId: string, status: "approved" | "declined") =>
@@ -476,14 +544,16 @@ export const api = {
     }),
   reviewMeeting: (id: string, action: "approve" | "decline" | "revoke") =>
     request<MeetingPermission>(`/meeting-requests/${id}/${action}`, { method: "POST" }),
-  restartMeeting: (id: string) => request<Klass>(`/classes/${id}/restart`, { method: "POST" }),
-  attendance: (id: string) => request<Attendance>(`/classes/${id}/attendance`),
+  restartSession: (id: string) => request<Klass>(`/classes/${id}/restart`, { method: "POST" }),
   classroomAttendance: (id: string) =>
     request<(Attendance & { id: string; title: string; start_at: string })[]>(
       `/classrooms/${id}/attendance`,
     ),
-  setAttendance: (id: string, rules: AttendanceRules) =>
-    request<Attendance>(`/classes/${id}/attendance`, {
+  sessionAttendance: (id: string) => request<Attendance>(`/classes/${id}/attendance`),
+  classroomAttendanceRules: (id: string) =>
+    request<AttendanceRules>(`/classrooms/${id}/attendance/rules`),
+  setClassroomAttendanceRules: (id: string, rules: AttendanceRules) =>
+    request<AttendanceRules>(`/classrooms/${id}/attendance/rules`, {
       method: "PUT",
       body: JSON.stringify(rules),
     }),
@@ -509,6 +579,30 @@ export const api = {
       `/classes/${id}/invitations${email ? `?email=${encodeURIComponent(email)}` : ""}`,
       { method: "POST" },
     ),
+
+  board: (id: string) => request<{ scene: string }>(`/classes/${id}/board`),
+  saveBoard: (id: string, scene: string) => {
+    const body = JSON.stringify({ scene });
+    return request<void>(`/classes/${id}/board`, {
+      method: "PUT",
+      body,
+      keepalive: new Blob([body]).size < 60000,
+    });
+  },
+  myNotes: (scope: "classes" | "classrooms", id: string) =>
+    request<{ body: string }>(`/${scope}/${id}/my-notes`),
+  saveMyNotes: (scope: "classes" | "classrooms", id: string, body: string) =>
+    request<{ body: string }>(`/${scope}/${id}/my-notes`, {
+      method: "PUT",
+      body: JSON.stringify({ body }),
+      keepalive: new Blob([JSON.stringify({ body })]).size < 60000,
+    }),
+  mediaLocks: (id: string) => request<MediaLocks>(`/classes/${id}/media-locks`),
+  setMediaLock: (id: string, device: MediaLockDevice, locked: boolean, participantId?: string) => {
+    const params = new URLSearchParams({ locked: String(locked) });
+    if (participantId) params.set("participant_id", participantId);
+    return request<MediaLocks>(`/classes/${id}/media-locks/${device}?${params}`, { method: "PUT" });
+  },
 
   // room lifecycle
   join: (id: string, display_name: string, invite_token?: string) =>
@@ -645,6 +739,14 @@ export const api = {
 
   // recordings
   recordings: (id: string) => request<Recording[]>(`/classes/${id}/recordings`),
+  currentRecording: (id: string, ptoken: string) =>
+    request<Recording | null>(`/classes/${id}/recordings/current`, {
+      headers: { "X-Participant-Token": ptoken },
+    }),
+  pauseRecording: (id: string) =>
+    request<Recording>(`/classes/${id}/recordings/pause`, { method: "POST" }),
+  resumeRecording: (id: string) =>
+    request<Recording>(`/classes/${id}/recordings/resume`, { method: "POST" }),
   startRecording: (id: string) =>
     request<Recording>(`/classes/${id}/recordings/start`, { method: "POST" }),
   stopRecording: (id: string) =>
@@ -674,6 +776,34 @@ export const api = {
   deleteAllRecordings: () =>
     request<RecordingDeletionResult>("/admin/recordings", { method: "DELETE" }),
   systemUsage: () => request<SystemUsage>("/admin/system-usage"),
+  schools: () => request<School[]>("/schools"),
+  school: (id: string) => request<SchoolWorkspace>(`/schools/${id}`),
+  createSchool: (name: string, slug: string) => request<School>("/schools", {
+    method: "POST", body: JSON.stringify({ name, slug }),
+  }),
+  schoolRetention: (id: string, days: number | null) => request<School>(`/schools/${id}/retention`, {
+    method: "PATCH", body: JSON.stringify({ recording_retention_days: days }),
+  }),
+  importSchoolRoster: (id: string, csv: string, classroomId?: string) =>
+    request<{ linked: number; skipped: number }>(`/schools/${id}/roster`, {
+      method: "POST", body: JSON.stringify({ csv, classroom_id: classroomId || null }),
+    }),
+  schoolRole: (id: string, userId: string, role: "admin" | "member") =>
+    request<void>(`/schools/${id}/members/${userId}`, { method: "PATCH", body: JSON.stringify({ role }) }),
+  configureSchoolSso: (id: string, provider: School["sso_provider"], directory: string, clientId: string, secret: string) =>
+    request<School>(`/schools/${id}/sso`, {
+      method: "PUT", body: JSON.stringify({ provider, directory, client_id: clientId, client_secret: secret || null }),
+    }),
+  linkSchoolSso: (id: string) => request<{ url: string }>(`/schools/${id}/sso/link`, { method: "POST" }),
+  schoolSsoFactor: () => request<SignInChallenge>("/auth/sso/factor"),
+  callHealth: () => request<CallHealthReport>("/admin/call-health"),
+  reportCallHealth: (id: string, token: string, event: CallHealthEvent, elapsed?: number) =>
+    request<void>(`/classes/${id}/call-health`, {
+      method: "POST",
+      headers: { "X-Participant-Token": token },
+      body: JSON.stringify({ event, duration_ms: elapsed }),
+      keepalive: true,
+    }),
   overview: () =>
     request<{ users: number; classes: number; live_classes: number }>("/admin/overview"),
   adminUsers: () => request<User[]>("/admin/users"),

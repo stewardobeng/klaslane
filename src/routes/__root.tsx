@@ -86,12 +86,12 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
       { name: "theme-color", content: "#1c4935" },
-      { title: "Chalkline — Live virtual classroom" },
+      { title: "Klaslane — Live virtual classroom" },
       {
         name: "description",
         content: "Host live online classes with video, whiteboard, chat, polls and quizzes.",
       },
-      { property: "og:title", content: "Chalkline — Live virtual classroom" },
+      { property: "og:title", content: "Klaslane — Live virtual classroom" },
       {
         property: "og:description",
         content: "Host live online classes with video, whiteboard, chat, polls and quizzes.",
@@ -105,8 +105,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         href: appCss,
       },
       { rel: "manifest", href: "/manifest.webmanifest" },
-      { rel: "apple-touch-icon", href: "/icons/chalkline-180.png" },
-      { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
+      { rel: "apple-touch-icon", href: "/icons/klaslane-180.png" },
+      { rel: "icon", href: "/favicon.ico?v=klaslane", type: "image/x-icon", sizes: "16x16 32x32 48x48" },
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
       { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
       {

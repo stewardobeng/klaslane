@@ -13,8 +13,10 @@ from sqlalchemy import and_, or_, select, update
 from .attendance import freeze_roster, track_presence
 from .meeting_requests import finish_permission
 
-from .. import screen_sharing
+from .. import livekit_svc, screen_sharing
+from ..recording_publication import finish_room_capture, queue_publication
 from ..config import settings
+from ..email_delivery import classroom_started
 from ..db import SessionLocal
 from ..livekit_connection import LOCAL_ID, connection_for
 from ..models import Class, ClassParticipant, ClassStatus, LiveKitProvider, Recording, RecordingStatus, utcnow
@@ -39,12 +41,12 @@ def class_in_event(db, room_name: str, provider_id: uuid.UUID) -> Class | None:
 def mark_room_started(class_id: uuid.UUID) -> None:
     # Room creation can emit this event while the join transaction still holds the row.
     with SessionLocal() as db:
-        db.execute(
-            update(Class)
-            .where(Class.id == class_id, Class.status == ClassStatus.scheduled)
-            .values(status=ClassStatus.live, started_at=utcnow())
-        )
-        db.commit()
+        klass = db.get(Class, class_id, with_for_update=True)
+        if klass and klass.status == ClassStatus.scheduled:
+            klass.status = ClassStatus.live
+            klass.started_at = utcnow()
+            classroom_started(db, klass)
+            db.commit()
 
 
 @router.post("/livekit", status_code=200)
@@ -79,8 +81,14 @@ async def livekit_webhook(request: Request, provider_id: uuid.UUID = LOCAL_ID):
             freeze_roster(db, klass)
             klass.status = ClassStatus.ended
             klass.ended_at = utcnow()
+            egress_ids = finish_room_capture(db, klass)
             db.commit()
             await hub.broadcast(class_id, {"type": "ended"})
+            for egress_id in egress_ids:
+                try:
+                    await livekit_svc.stop_recording(egress_id, connection)
+                except api.TwirpError:
+                    pass
         elif event_type in ("participant_joined", "participant_left", "track_published", "track_unpublished"):
             participant = db.scalar(
                 select(ClassParticipant).where(
@@ -95,7 +103,19 @@ async def livekit_webhook(request: Request, provider_id: uuid.UUID = LOCAL_ID):
             if participant and event_type == "participant_joined":
                 participant.last_seen_at = utcnow()
                 db.commit()
+                await enforce_media_locks(db, participant)
             elif participant and event_type == "participant_left":
+                if participant.user_id == klass.host_id:
+                    paused = db.scalar(select(Recording).where(
+                        Recording.class_id == klass.id, Recording.paused_at.is_not(None),
+                    ).order_by(Recording.started_at.desc()).limit(1).with_for_update())
+                    if paused:
+                        paused.paused_at = None
+                        queue_publication(db, paused)
+                        db.commit()
+                        await hub.broadcast(class_id, {
+                            "type": "recording", "event": "stopped", "recording_id": str(paused.id),
+                        })
                 async with screen_sharing.participant_lock(participant.id):
                     db.refresh(participant)
                     if participant.screen_share_status != "idle":
@@ -105,8 +125,30 @@ async def livekit_webhook(request: Request, provider_id: uuid.UUID = LOCAL_ID):
                         await screen_sharing.notify(participant)
             elif participant and event.track.source == api.TrackSource.SCREEN_SHARE:
                 await screen_sharing.track_changed(db, participant, event.track.sid, event_type == "track_published")
+            elif participant and event_type == "track_published" and event.track.source in (
+                api.TrackSource.CAMERA, api.TrackSource.MICROPHONE,
+            ):
+                await enforce_media_locks(db, participant, event.track.source)
 
         return {"ok": True}
+
+
+async def enforce_media_locks(db, participant: ClassParticipant, source: api.TrackSource | None = None) -> None:
+    if participant.user_id == participant.klass.host_id or not (participant.mic_locked or participant.camera_locked):
+        return
+    async with screen_sharing.participant_lock(participant.id):
+        db.refresh(participant)
+        locked = (
+            participant.camera_locked and source in (None, api.TrackSource.CAMERA)
+            or participant.mic_locked and source in (None, api.TrackSource.MICROPHONE)
+        )
+        if not locked:
+            return
+        try:
+            await screen_sharing.apply_publish_permissions(participant, participant.screen_share_status == "approved")
+        except api.TwirpError as exc:
+            if exc.code != "not_found":
+                raise
 
 
 async def handle_egress(db, info, provider_id: uuid.UUID, event_type: str) -> None:
@@ -128,6 +170,7 @@ async def handle_egress(db, info, provider_id: uuid.UUID, event_type: str) -> No
     if event_type != "egress_ended":
         if rec.status == RecordingStatus.starting and info.status == api.EgressStatus.EGRESS_ACTIVE:
             rec.status = RecordingStatus.active
+            rec.started_at = utcnow()
             klass.recording_enabled = True
             db.commit()
             await hub.broadcast(
@@ -136,6 +179,7 @@ async def handle_egress(db, info, provider_id: uuid.UUID, event_type: str) -> No
             )
         return
 
+    was_capturing = rec.status in (RecordingStatus.starting, RecordingStatus.active)
     file_info = info.file_results[0] if info.file_results else info.file
     name = Path(file_info.filename).name if file_info.filename else None
     local = Path(settings.recordings_dir) / name if name and not rec.object_key else None
@@ -156,7 +200,21 @@ async def handle_egress(db, info, provider_id: uuid.UUID, event_type: str) -> No
         rec.error = "The media provider did not complete the recording."
     rec.ended_at = utcnow()
     rec.duration_sec = int((rec.ended_at - rec.started_at).total_seconds())
-    klass.recording_enabled = False
+    if not db.scalar(select(Recording.id).where(
+        Recording.class_id == klass.id,
+        Recording.id != rec.id,
+        Recording.status.in_((RecordingStatus.starting, RecordingStatus.active)),
+    ).limit(1)):
+        klass.recording_enabled = False
+    if rec.capture_group:
+        if was_capturing and not rec.paused_at:
+            queue_publication(db, rec)
+        db.commit()
+        if was_capturing and not rec.paused_at:
+            await hub.broadcast(str(klass.id), {
+                "type": "recording", "event": "stopped", "recording_id": str(rec.id),
+            })
+        return
     db.commit()
     await hub.broadcast(
         str(klass.id),

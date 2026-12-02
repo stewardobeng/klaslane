@@ -1,9 +1,10 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { microphoneCapture } from "@/lib/call-audio";
+import { enableRoomMicrophone, microphoneCapture, microphoneMode } from "@/lib/call-audio";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AudioPresets,
+  ConnectionQuality,
   LocalParticipant,
   RemoteParticipant,
   Room,
@@ -15,6 +16,8 @@ import {
 } from "livekit-client";
 import {
   Circle,
+  Pause,
+  Play,
   ChevronLeft,
   ChevronRight,
   Music,
@@ -50,6 +53,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import * as HoverCard from "@radix-ui/react-hover-card";
+import { PrivateNotes } from "@/components/app/PrivateNotes";
 import { AccountAvatar } from "@/components/app/AccountAvatar";
 import { ClassEntry } from "@/components/app/ClassEntry";
 import { ThemeToggle } from "@/components/app/ThemeToggle";
@@ -63,22 +68,23 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
-  ParticipantAvatar,
   RoomAudio,
   RoomStage,
+  VideoSurface,
   roomLayouts,
   type RoomLayout,
   type RoomTile,
 } from "@/components/app/RoomStage";
 import {
   api,
+  type CallHealthEvent,
   type ChatMessage,
   type Klass,
   type Participant,
   type Recording,
   type ScreenShareState,
   type ShareDecision,
-  type Stroke,
+  type MediaLockDevice,
   type Task,
 } from "@/lib/api";
 import {
@@ -109,14 +115,15 @@ import {
 } from "@/lib/presentation-file";
 
 const shareChoices = [
-  { kind: "screen", label: "Screen or window", icon: MonitorUp },
+  { kind: "screen", label: "Screen", icon: MonitorUp },
   { kind: "slides", label: "Slides", icon: Presentation },
   { kind: "pdf", label: "PDF", icon: FileText },
   { kind: "video", label: "Video", icon: VideoIcon },
   { kind: "audio", label: "Audio", icon: Music },
+  { kind: "whiteboard", label: "Board", icon: Pencil },
 ] as const;
 
-type ToolbarPicker = "reactions" | "layout" | "share";
+type ToolbarPicker = "reactions" | "layout" | "share" | "recording";
 
 const layoutChoices = [
   { value: "auto", icon: Sparkles, description: "Adapts to the session" },
@@ -135,9 +142,41 @@ const reactionsList = [
 ] as const;
 
 export const Route = createFileRoute("/room/$id")({
-  head: () => ({ meta: [{ title: "Live class — Chalkline" }] }),
+  head: () => ({ meta: [{ title: "Live class — Klaslane" }] }),
   component: RoomPage,
 });
+
+function RecordingTimer({ recording }: { recording: Recording }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (recording.paused_at) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [recording.id, recording.paused_at]);
+  const end = recording.paused_at ? Date.parse(recording.paused_at) : now;
+  const elapsed =
+    (recording.elapsed_before_sec ?? 0) +
+    Math.max(0, Math.floor((end - Date.parse(recording.started_at)) / 1000));
+  const hours = Math.floor(elapsed / 3600);
+  const minutes = Math.floor((elapsed % 3600) / 60);
+  const seconds = elapsed % 60;
+  const clock = [minutes, seconds].map((part) => String(part).padStart(2, "0")).join(":");
+  return (
+    <span aria-live="off" className="font-mono tabular-nums">
+      {hours ? `${hours}:${clock}` : clock}
+    </span>
+  );
+}
+
+function permitsPublishing(local: LocalParticipant, source: Track.Source) {
+  const permission = local.permissions;
+  const sources = permission?.canPublishSources;
+  return (
+    !permission ||
+    (permission.canPublish && (!sources?.length || sources.includes(Track.sourceToProto(source))))
+  );
+}
 
 function snapshot(room: Room): RoomTile[] {
   const tiles: RoomTile[] = [];
@@ -149,7 +188,7 @@ function snapshot(room: Room): RoomTile[] {
       if (typeof metadata?.participant_id === "string") participantId = metadata.participant_id;
       if (typeof metadata?.avatar_version === "string") avatarVersion = metadata.avatar_version;
     } catch {
-      // Participants without valid Chalkline metadata have no moderation actions.
+      // Participants without valid Klaslane metadata have no moderation actions.
     }
     let video: VideoTrack | undefined;
     let screen: VideoTrack | undefined;
@@ -181,21 +220,19 @@ function snapshot(room: Room): RoomTile[] {
   return tiles;
 }
 
-function PeopleAvatar({
-  name,
+function PeopleIdentity({
+  tile,
   roomId,
-  participantId,
-  version,
   token,
 }: {
-  name: string;
+  tile: RoomTile;
   roomId: string;
-  participantId: string;
-  version: string;
   token: string;
 }) {
+  const { participantId, avatarVersion: version, name } = tile;
   const [photo, setPhoto] = useState<string | null>(null);
   useEffect(() => {
+    if (!participantId || !version || !token) return;
     const request = new AbortController();
     let url: string | undefined;
     void api
@@ -212,7 +249,47 @@ function PeopleAvatar({
     };
   }, [roomId, participantId, version, token]);
 
-  return <AccountAvatar user={{ name, avatar_url: photo }} className="size-8 rounded-full text-xs" />;
+  const camera = tile.camEnabled ? tile.video : undefined;
+  return (
+    <HoverCard.Root openDelay={0} closeDelay={0}>
+      <HoverCard.Trigger asChild>
+        <span tabIndex={0} className="flex min-w-0 flex-1 items-center gap-2.5 rounded">
+          {camera ? (
+            <span className="relative block size-8 shrink-0 overflow-hidden rounded-full">
+              <VideoSurface track={camera} mirror={tile.isLocal} />
+            </span>
+          ) : (
+            <AccountAvatar
+              user={{ name, avatar_url: photo }}
+              className="size-8 rounded-full text-xs"
+            />
+          )}
+          <span className="min-w-0 truncate font-semibold">
+            {name}
+            {tile.isLocal && <span className="text-xs text-muted-foreground"> (you)</span>}
+          </span>
+        </span>
+      </HoverCard.Trigger>
+      <HoverCard.Portal>
+        <HoverCard.Content
+          side="left"
+          sideOffset={10}
+          className="pointer-events-none z-[70] overflow-hidden rounded-xl border bg-card shadow-xl"
+        >
+          {camera ? (
+            <div className="relative aspect-video w-48 bg-black">
+              <VideoSurface track={camera} mirror={tile.isLocal} />
+            </div>
+          ) : (
+            <div className="grid w-36 place-items-center p-3">
+              <AccountAvatar user={{ name, avatar_url: photo }} className="size-24 text-2xl" />
+            </div>
+          )}
+          <p className="max-w-48 truncate px-3 py-2 text-sm font-semibold">{name}</p>
+        </HoverCard.Content>
+      </HoverCard.Portal>
+    </HoverCard.Root>
+  );
 }
 
 function saveMediaState(id: string, local: LocalParticipant) {
@@ -224,6 +301,20 @@ function saveMediaState(id: string, local: LocalParticipant) {
       microphone: local.isMicrophoneEnabled,
     });
   }
+}
+
+function saveDefaultMicrophone(id: string, local: LocalParticipant) {
+  const saved = loadRoomSession(id);
+  if (saved) {
+    rememberCallPreferences(roomPreferenceOwner(saved), { microphoneId: "" });
+    saveConnectedRoomMedia(id, saved, {
+      ...saved.media,
+      microphoneId: "",
+      camera: local.isCameraEnabled,
+      microphone: local.isMicrophoneEnabled,
+    });
+  }
+  toast.message("Your selected microphone is unavailable. Using the system default.");
 }
 
 type CallButtonProps = {
@@ -303,6 +394,7 @@ function RoomPage() {
   const reactionPickerOpen = toolbarPicker === "reactions";
   const layoutPickerOpen = toolbarPicker === "layout";
   const sharePickerOpen = toolbarPicker === "share";
+  const recordingPickerOpen = toolbarPicker === "recording";
   const [filePresentation, setFilePresentation] = useState<FilePresentation | null>(null);
   const presentationRef = useRef<FilePresentation | null>(null);
   const presentationLoad = useRef<AbortController | null>(null);
@@ -312,12 +404,13 @@ function RoomPage() {
   const selectedFileKind = useRef<PresentationKind>("slides");
   const [recording, setRecording] = useState<Recording | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
-  const [whiteboard, setWhiteboard] = useState(false);
-  const [canDraw, setCanDraw] = useState(false);
+  const boardShare = useRef<{ window: Window; close: () => void } | null>(null);
+  const [mediaBlocked, setMediaBlocked] = useState({ mic: false, camera: false });
   const [micOn, setMicOn] = useState(false);
   const [camOn, setCamOn] = useState(false);
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [socketOpen, setSocketOpen] = useState(false);
+  const [connectionQuality, setConnectionQuality] = useState(ConnectionQuality.Unknown);
   const layoutButton = useRef<HTMLButtonElement>(null);
   const [layout, setLayout] = useState<RoomLayout>("auto");
   const [presentationHeader, setPresentationHeader] = useState<HTMLDivElement | null>(null);
@@ -340,7 +433,11 @@ function RoomPage() {
   const immersive = Boolean(immersiveTrack);
   const controlsVisible = Boolean(immersiveTrack && presentationControls?.track === immersiveTrack);
   const fullScreen = usePresentationOrientation(immersive);
-  const panel = immersive ? (controlsVisible ? (presentationControls?.panel ?? "none") : "none") : roomPanel;
+  const panel = immersive
+    ? controlsVisible
+      ? (presentationControls?.panel ?? "none")
+      : "none"
+    : roomPanel;
 
   useEffect(() => () => window.clearTimeout(pickerCloseTimer.current), []);
 
@@ -366,23 +463,31 @@ function RoomPage() {
   function closePickerOverOtherControl(event: React.PointerEvent<HTMLElement>) {
     if (event.pointerType !== "mouse" || !(event.target instanceof Element)) return;
     const control = event.target.closest("button");
-    if (control && event.currentTarget.contains(control) && !control.closest("[data-toolbar-picker]")) {
+    if (
+      control &&
+      event.currentTarget.contains(control) &&
+      !control.closest("[data-toolbar-picker]")
+    ) {
       window.clearTimeout(pickerCloseTimer.current);
       setToolbarPicker(null);
     }
   }
 
+  const closeBoardShare = useCallback(() => boardShare.current?.close(), []);
   const closeFilePresentation = useCallback(() => {
     presentationRef.current?.close();
     presentationRef.current = null;
     setFilePresentation(null);
   }, []);
 
-  useEffect(() => () => {
-    presentationLoad.current?.abort();
-    presentationRef.current?.close();
-    presentationRef.current = null;
-  }, []);
+  useEffect(
+    () => () => {
+      presentationLoad.current?.abort();
+      presentationRef.current?.close();
+      presentationRef.current = null;
+    },
+    [],
+  );
 
   function setPanel(next: RoomPanel) {
     if (immersiveTrack) setPresentationControls({ track: immersiveTrack, panel: next });
@@ -411,6 +516,22 @@ function RoomPage() {
     roomRef.current?.localParticipant.permissions?.canPublishSources?.includes(
       Track.sourceToProto(Track.Source.ScreenShare),
     );
+  const { data: noteOwner } = useQuery({
+    queryKey: ["room-note-owner"],
+    queryFn: api.me,
+    enabled: panel === "tools" && Boolean(join && join.participant.role !== "guest"),
+    retry: false,
+    staleTime: 0,
+  });
+  const mediaLocksKey = ["media-locks", id] as const;
+  const { data: mediaLocks } = useQuery({
+    queryKey: mediaLocksKey,
+    queryFn: () => api.mediaLocks(id),
+    enabled: mediaHost && panel === "people",
+    refetchInterval: 5000,
+    retry: false,
+  });
+
   const approvedToShare = share?.status === "approved" && hasScreenPermission;
 
   /* ---------- boot ---------- */
@@ -422,7 +543,6 @@ function RoomPage() {
     }
     setJoin(saved);
     setShareMode(screenShareMode(readCallPreferences(roomPreferenceOwner(saved)).screenShareMode));
-    setCanDraw(saved.can_draw);
     api
       .klass(id, undefined, saved.participant_token ?? undefined)
       .then(setKlass)
@@ -439,6 +559,10 @@ function RoomPage() {
     if (local) {
       setMicOn(local.isMicrophoneEnabled);
       setCamOn(local.isCameraEnabled);
+      setMediaBlocked({
+        mic: !permitsPublishing(local, Track.Source.Microphone),
+        camera: !permitsPublishing(local, Track.Source.Camera),
+      });
     }
   }, []);
 
@@ -475,6 +599,15 @@ function RoomPage() {
     if (!join || join.status !== "admitted") return;
     const { livekit_token: token, livekit_url: url, media } = join;
     let disposed = false;
+    let reconnectingAt: number | undefined;
+    let lastPoorReport = -Infinity;
+    const report = (event: CallHealthEvent, since?: number) => {
+      if (!join.participant_token) return;
+      const elapsed = since === undefined ? undefined : Math.min(600_000, Math.round(performance.now() - since));
+      void api.reportCallHealth(id, join.participant_token, event, elapsed).catch(() => undefined);
+    };
+    const preferences = readCallPreferences(roomPreferenceOwner(join));
+    const microphoneId = media?.microphoneId ?? preferences.microphoneId;
     const room = new Room({
       adaptiveStream: { pauseVideoInBackground: false },
       singlePeerConnection: false,
@@ -484,8 +617,9 @@ function RoomPage() {
         ...(media?.cameraId ? { deviceId: { ideal: media.cameraId } } : {}),
       },
       audioCaptureDefaults: {
-        ...(media?.microphoneId ? { deviceId: { ideal: media.microphoneId } } : {}),
-        ...microphoneCapture,
+        // LiveKit reapplies the audio constraints during reacquisition when a device ID is set.
+        deviceId: microphoneId && microphoneId !== "default" ? { exact: microphoneId } : "default",
+        ...microphoneCapture(microphoneMode(preferences.microphoneMode)),
       },
       publishDefaults: {
         audioPreset: { ...AudioPresets.speech, maxBitrate: 32_000, priority: "high" },
@@ -496,6 +630,7 @@ function RoomPage() {
     roomRef.current = room;
 
     async function connect(url?: string | null, token?: string | null) {
+      const started = performance.now();
       try {
         if (join?.participant_token) {
           const admission = await api.myState(id, join.participant_token);
@@ -503,6 +638,14 @@ function RoomPage() {
           if (!admission.livekit_url || !admission.livekit_token) {
             setStatus("waiting");
             return;
+          }
+          const current = loadRoomSession(id);
+          if (current?.participant_token === join.participant_token) {
+            saveRoomSession(id, {
+              ...current,
+              participant: admission.participant,
+              display_name_locked: Boolean(admission.display_name_locked),
+            });
           }
           url = admission.livekit_url;
           token = admission.livekit_token;
@@ -513,6 +656,7 @@ function RoomPage() {
         }
         await room.connect(url, token);
         if (disposed) return;
+        report("connected", started);
         const speaker =
           media?.speakerId ?? readCallPreferences(roomPreferenceOwner(join)).speakerId;
         if (speaker && supportsSpeakerSelection()) {
@@ -526,20 +670,29 @@ function RoomPage() {
         }
         if (disposed) return;
         const local = room.localParticipant;
-        const devices = await Promise.allSettled([
-          media?.camera ? local.setCameraEnabled(true) : undefined,
-          media?.microphone ? local.setMicrophoneEnabled(true) : undefined,
+        const [camera, microphone] = await Promise.allSettled([
+          media?.camera && permitsPublishing(local, Track.Source.Camera)
+            ? local.setCameraEnabled(true)
+            : undefined,
+          media?.microphone && permitsPublishing(local, Track.Source.Microphone)
+            ? enableRoomMicrophone(room)
+            : undefined,
         ]);
         if (disposed) return;
-        if (devices.some((device) => device.status === "rejected")) {
-          toast.error("Some devices could not be turned on. Check your browser permissions.");
+        if (microphone.status === "rejected") {
+          report("microphone_failed");
+          toast.error("Could not open your microphone. Check Settings → Audio and browser permissions.");
+        } else if (microphone.value) {
+          saveDefaultMicrophone(id, local);
         }
+        if (camera.status === "rejected") toast.error("Could not turn on your camera.");
         saveMediaState(id, local);
         setStatus("connected");
         setAudioBlocked(!room.canPlaybackAudio);
         refreshTiles();
       } catch (err) {
         if (!disposed) {
+          report("connect_failed", started);
           setStatus("lost");
           toast.error(err instanceof Error ? err.message : "Could not connect to the media server");
         }
@@ -563,8 +716,21 @@ function RoomPage() {
       RoomEvent.TrackMuted,
       RoomEvent.TrackUnmuted,
     ].forEach((ev) => room.on(ev as never, onUpdate as never));
-    room.on(RoomEvent.Reconnecting, () => setStatus("reconnecting"));
+    room.on(RoomEvent.ConnectionQualityChanged, (quality, participant) => {
+      if (participant !== room.localParticipant) return;
+      setConnectionQuality(quality);
+      if (quality === ConnectionQuality.Poor && performance.now() - lastPoorReport >= 60_000) {
+        lastPoorReport = performance.now();
+        report("poor_connection");
+      }
+    });
+    room.on(RoomEvent.Reconnecting, () => {
+      reconnectingAt ??= performance.now();
+      setStatus("reconnecting");
+    });
     room.on(RoomEvent.Reconnected, () => {
+      report("reconnected", reconnectingAt);
+      reconnectingAt = undefined;
       saveMediaState(id, room.localParticipant);
       setStatus("connected");
       refreshTiles();
@@ -585,13 +751,14 @@ function RoomPage() {
     room.on(RoomEvent.ParticipantPermissionsChanged, (_, participant) => {
       const local = room.localParticipant;
       if (participant !== local) return;
-      if (
-        local.isScreenShareEnabled &&
-        !local.permissions?.canPublishSources?.includes(
-          Track.sourceToProto(Track.Source.ScreenShare),
-        )
-      ) {
+      if (local.isScreenShareEnabled && !permitsPublishing(local, Track.Source.ScreenShare)) {
         void local.setScreenShareEnabled(false).catch(() => undefined);
+      }
+      if (local.isMicrophoneEnabled && !permitsPublishing(local, Track.Source.Microphone)) {
+        void local.setMicrophoneEnabled(false).catch(() => undefined);
+      }
+      if (local.isCameraEnabled && !permitsPublishing(local, Track.Source.Camera)) {
+        void local.setCameraEnabled(false).catch(() => undefined);
       }
       refreshTiles();
     });
@@ -599,6 +766,7 @@ function RoomPage() {
       if (publication.source !== Track.Source.ScreenShare || disposed) return;
       presentationLoad.current?.abort();
       closeFilePresentation();
+      closeBoardShare();
       if (join.participant_token) {
         void api
           .changeOwnShare(id, join.participant_token, "release", publication.trackSid)
@@ -612,10 +780,11 @@ function RoomPage() {
       room.removeAllListeners();
       presentationLoad.current?.abort();
       closeFilePresentation();
+      closeBoardShare();
       void room.disconnect();
       roomRef.current = null;
     };
-  }, [id, join, refreshTiles, cache, closeFilePresentation]);
+  }, [id, join, refreshTiles, cache, closeFilePresentation, closeBoardShare]);
 
   useEffect(() => {
     if (!audioBlocked || status !== "connected") return;
@@ -654,10 +823,10 @@ function RoomPage() {
       .then(setTasks)
       .catch(() => undefined);
     api
-      .recordings(id)
-      .then((rows) =>
-        setRecording(rows.find((r) => r.status === "active" || r.status === "starting") ?? null),
-      )
+      .currentRecording(id, ptoken)
+      .then((current) => {
+        if (!disposed) setRecording(current);
+      })
       .catch(() => undefined);
     return () => {
       disposed = true;
@@ -713,10 +882,6 @@ function RoomPage() {
         toast.error("You were removed from the class");
         leave();
         break;
-      case "permission":
-        setCanDraw(e.can_draw);
-        toast.message(e.can_draw ? "Host granted you drawing access" : "Drawing access revoked");
-        break;
       case "screen_share_changed":
         void cache.invalidateQueries({ queryKey: ["screen-share", id] });
         if (e.outcome === "approve")
@@ -735,29 +900,31 @@ function RoomPage() {
         setTasks((prev) => [...prev, e.task as Task]);
         toast.message("New task from the host");
         break;
-      case "recording":
-        if (e.event === "starting" || e.event === "started") {
-          if (e.event === "started") toast.message("Recording started");
-          if (e.recording) {
-            const incoming = e.recording as Recording;
-            setRecording((current) => current?.id === incoming.id && current.status === "active" && incoming.status === "starting" ? current : incoming);
-          }
-          break;
-        }
+      case "recording": {
+        if (e.event === "started") toast.message("Recording started");
         if (e.event === "failed") toast.error("The recording could not be saved.");
-        if (e.event === "ready") toast.success("Recording is ready to download");
-        setRecording((current) =>
-          !e.recording_id || current?.id === e.recording_id ? null : current,
-        );
-        api
-          .recordings(id)
-          .then((rows) =>
-            setRecording(
-              rows.find((r) => r.status === "active" || r.status === "starting") ?? null,
-            ),
-          )
-          .catch(() => undefined);
+        if (e.event === "ready" && !recording?.paused_at)
+          toast.success("A recording is ready to download");
+        if (["starting", "started", "paused"].includes(e.event) && e.recording) {
+          const incoming = e.recording as Recording;
+          setRecording((current) =>
+            current?.id === incoming.id &&
+            current.status === "active" &&
+            !current.paused_at &&
+            incoming.status === "starting"
+              ? current
+              : incoming,
+          );
+        } else if (e.event === "stopped") {
+          setRecording((current) => (current?.id === e.recording_id ? null : current));
+        } else {
+          void api
+            .currentRecording(id, ptoken)
+            .then(setRecording)
+            .catch(() => undefined);
+        }
         break;
+      }
       case "ended":
         toast.message("The host ended the class");
         setStatus("ended");
@@ -777,7 +944,6 @@ function RoomPage() {
       const updated = { ...loadRoomSession(id), ...next };
       saveRoomSession(id, updated);
       setJoin(updated);
-      setCanDraw(updated.can_draw);
       setStatus(updated.status === "admitted" ? "connecting" : "waiting");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not reconnect to the class");
@@ -785,11 +951,16 @@ function RoomPage() {
   }
 
   async function changeMedia(device: "mic" | "camera" | "screen", stopShare = false) {
-    const local = roomRef.current?.localParticipant;
-    if (!local || changingDevice) return;
+    const room = roomRef.current;
+    if (!room || changingDevice) return;
+    const local = room.localParticipant;
+    if (device !== "screen" && mediaBlocked[device]) return;
     setChangingDevice(device);
     try {
-      if (device === "mic") await local.setMicrophoneEnabled(!local.isMicrophoneEnabled);
+      if (device === "mic") {
+        if (local.isMicrophoneEnabled) await local.setMicrophoneEnabled(false);
+        else if (await enableRoomMicrophone(room)) saveDefaultMicrophone(id, local);
+      }
       if (device === "camera") await local.setCameraEnabled(!local.isCameraEnabled);
       if (device === "screen") {
         if (!mediaHost && !local.isScreenShareEnabled && !approvedToShare) {
@@ -808,6 +979,7 @@ function RoomPage() {
         if (stopShare) {
           await local.setScreenShareEnabled(false);
           closeFilePresentation();
+          closeBoardShare();
         } else {
           if (!navigator.mediaDevices?.getDisplayMedia) {
             toast.error("Screen sharing is unavailable in this browser.");
@@ -821,16 +993,21 @@ function RoomPage() {
             shareMode,
           );
           closeFilePresentation();
+          closeBoardShare();
         }
       } else {
         saveMediaState(id, local);
       }
     } catch (err) {
       if (device === "screen" && err instanceof Error && err.name === "NotAllowedError") return;
+      if (device === "mic" && ptoken)
+        void api.reportCallHealth(id, ptoken, "microphone_failed").catch(() => undefined);
       toast.error(
         device === "screen"
           ? "Could not share your screen."
-          : "Could not change the device. Check your browser permissions.",
+          : device === "mic"
+            ? "Could not turn on the microphone. Check Settings → Audio and browser permissions."
+            : "Could not change the device. Check your browser permissions.",
       );
     } finally {
       refreshTiles();
@@ -855,13 +1032,20 @@ function RoomPage() {
     setChangingDevice("screen");
     let next: FilePresentation | undefined;
     try {
-      next = await openFilePresentation(file, selectedFileKind.current, id, ptoken, controller.signal);
+      next = await openFilePresentation(
+        file,
+        selectedFileKind.current,
+        id,
+        ptoken,
+        controller.signal,
+      );
       if (roomRef.current !== room) return;
       controller.signal.throwIfAborted();
       const local = room.localParticipant;
       await shareVideoTrack(local, next.track, next.kind === "video" ? "motion" : "slides");
       controller.signal.throwIfAborted();
       closeFilePresentation();
+      closeBoardShare();
       if ("audioTrack" in next) {
         try {
           await local.publishTrack(next.audioTrack, {
@@ -895,7 +1079,8 @@ function RoomPage() {
 
   async function changePresentationPage(page: number) {
     const source = presentationRef.current;
-    if (!source || !("render" in source) || changingPage || page < 1 || page > source.pageCount) return;
+    if (!source || !("render" in source) || changingPage || page < 1 || page > source.pageCount)
+      return;
     setChangingPage(true);
     try {
       await source.render(page);
@@ -916,22 +1101,38 @@ function RoomPage() {
       toast.error(err instanceof Error ? err.message : "Could not update participant media.");
     } finally {
       void cache.invalidateQueries({ queryKey: ["screen-share", id] });
+      void cache.invalidateQueries({ queryKey: mediaLocksKey });
       setModeratingMedia(false);
     }
   }
 
-  async function toggleRecording() {
-    if (changingRecording || recording?.status === "starting") return;
+  function setMediaLock(device: MediaLockDevice, locked: boolean, participantId?: string) {
+    void moderateMedia(async () => {
+      const result = await api.setMediaLock(id, device, locked, participantId);
+      cache.setQueryData(mediaLocksKey, result);
+    });
+  }
+
+  async function changeRecording(action: "start" | "pause" | "resume" | "stop") {
+    if (changingRecording) return;
     setChangingRecording(true);
     try {
-      if (recording) {
-        await api.stopRecording(id);
-        setRecording(null);
-        toast.success("Stopping recording, it will be ready shortly");
-      } else {
-        const rec = await api.startRecording(id);
-        setRecording((current) => current?.id === rec.id && current.status === "active" ? current : rec);
-      }
+      const actions = {
+        start: api.startRecording,
+        pause: api.pauseRecording,
+        resume: api.resumeRecording,
+        stop: api.stopRecording,
+      };
+      const next = await actions[action](id);
+      setRecording((current) => {
+        if (action === "stop") return null;
+        return current?.id === next.id && current.status === "active" && next.status === "starting"
+          ? current
+          : next;
+      });
+      if (action === "pause") toast.success("Recording paused");
+      if (action === "stop")
+        toast.success("Recording stopped. Your recording will be ready shortly.");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Recording action failed");
     } finally {
@@ -991,10 +1192,87 @@ function RoomPage() {
     setPinned(null);
   }
 
-  function openWhiteboard() {
-    if (immersive) closePresentation();
-    setRoomPanel("none");
-    setWhiteboard(true);
+  function shareWhiteboard() {
+    const room = roomRef.current;
+    if (!room || !mediaHost || changingDevice) return;
+    if (boardShare.current && !boardShare.current.window.closed) {
+      boardShare.current.window.focus();
+      return;
+    }
+    const popup = window.open(`/whiteboard?session=${encodeURIComponent(id)}`, "_blank");
+    if (!popup) {
+      toast.error("Allow pop-ups for Klaslane to open the whiteboard.");
+      return;
+    }
+    const local = room.localParticipant;
+    let track: MediaStreamTrack | undefined;
+    let preparing = true;
+    const close = () => {
+      if (boardShare.current?.window !== popup) return;
+      boardShare.current = null;
+      window.removeEventListener("message", ready);
+      window.clearInterval(watch);
+      window.clearTimeout(timeout);
+      const current = local.getTrackPublication(Track.Source.ScreenShare)?.videoTrack;
+      if (track && current?.mediaStreamTrack === track) {
+        void local.unpublishTrack(current).catch(() => undefined);
+      }
+      track?.stop();
+      if (!popup.closed) {
+        popup.dispatchEvent(new Event("klaslane:save-board"));
+        popup.close();
+      }
+      if (preparing) setChangingDevice(null);
+    };
+    const ready = async (event: MessageEvent) => {
+      if (
+        event.source !== popup ||
+        event.origin !== window.location.origin ||
+        event.data !== "klaslane:whiteboard-ready"
+      )
+        return;
+      window.removeEventListener("message", ready);
+      try {
+        // Create the capture track in the room window so LiveKit can recognize it as a local track.
+        const canvas = document.createElement("canvas");
+        canvas.width = 1920;
+        canvas.height = 1080;
+        const context = canvas.getContext("2d", { alpha: false });
+        if (context) {
+          context.fillStyle = "#fff";
+          context.fillRect(0, 0, canvas.width, canvas.height);
+        }
+        popup.dispatchEvent(new CustomEvent("klaslane:whiteboard-sink", { detail: canvas }));
+        track = canvas.captureStream(24).getVideoTracks()[0];
+        if (!track) throw new Error("This browser could not capture the whiteboard.");
+        track.contentHint = "detail";
+        await shareVideoTrack(local, track, "slides");
+        if (boardShare.current?.window !== popup) {
+          const publication = local.getTrackPublication(Track.Source.ScreenShare)?.videoTrack;
+          if (publication?.mediaStreamTrack === track) await local.unpublishTrack(publication);
+          return;
+        }
+        closeFilePresentation();
+        window.clearTimeout(timeout);
+        preparing = false;
+        setChangingDevice(null);
+        refreshTiles();
+      } catch (error) {
+        if (boardShare.current?.window !== popup) return;
+        close();
+        toast.error(error instanceof Error ? error.message : "Could not share the whiteboard.");
+      }
+    };
+    const watch = window.setInterval(() => {
+      if (popup.closed) close();
+    }, 350);
+    const timeout = window.setTimeout(() => {
+      close();
+      toast.error("The whiteboard did not become ready.");
+    }, 20000);
+    boardShare.current = { window: popup, close };
+    setChangingDevice("screen");
+    window.addEventListener("message", ready);
   }
 
   const handRaised = hands.some((hand) => hand.participant_id === join?.participant.id);
@@ -1010,7 +1288,11 @@ function RoomPage() {
           : "Request to share screen";
   const connected = status === "connected";
   const showHeaderVideos =
-    layout === "auto" && !immersive && status !== "lost" && status !== "ended" && tiles.some((tile) => tile.screen);
+    layout === "auto" &&
+    !immersive &&
+    status !== "lost" &&
+    status !== "ended" &&
+    tiles.some((tile) => tile.screen);
   const headerBadge = showHeaderVideos
     ? "size-7 justify-center p-0 lg:size-auto lg:px-2.5 lg:py-1.5"
     : "px-2.5 py-1.5";
@@ -1023,6 +1305,8 @@ function RoomPage() {
     lost: "Disconnected",
     ended: "Class ended",
   }[status];
+  const weakConnection =
+    connected && (connectionQuality === ConnectionQuality.Poor || connectionQuality === ConnectionQuality.Lost);
 
   if (status === "denied" || status === "waiting") {
     const waitingForHost = status === "waiting";
@@ -1101,22 +1385,25 @@ function RoomPage() {
           onPointerLeave={(event) => leaveToolbarPicker("share", event)}
           className="absolute bottom-full left-1/2 mb-2 flex max-w-[calc(100%-1rem)] -translate-x-1/2 gap-0.5 overflow-x-auto rounded-2xl border bg-card p-1 shadow-lg"
         >
-          {shareChoices.map(({ kind, label, icon: Icon }) => (
-            <Button
-              key={kind}
-              type="button"
-              variant="ghost"
-              className="h-auto shrink-0 flex-col gap-1 px-2 py-2 text-xs"
-              onClick={() => {
-                setToolbarPicker(null);
-                if (kind === "screen") void changeMedia("screen");
-                else choosePresentationFile(kind);
-              }}
-            >
-              <Icon aria-hidden="true" />
-              {label}
-            </Button>
-          ))}
+          {shareChoices
+            .filter(({ kind }) => kind !== "whiteboard" || mediaHost)
+            .map(({ kind, label, icon: Icon }) => (
+              <Button
+                key={kind}
+                type="button"
+                variant="ghost"
+                className="h-auto shrink-0 flex-col gap-1 px-2 py-2 text-xs"
+                onClick={() => {
+                  setToolbarPicker(null);
+                  if (kind === "screen") void changeMedia("screen");
+                  else if (kind === "whiteboard") shareWhiteboard();
+                  else choosePresentationFile(kind);
+                }}
+              >
+                <Icon aria-hidden="true" />
+                {label}
+              </Button>
+            ))}
           {sharingScreen && (
             <Button
               type="button"
@@ -1143,46 +1430,136 @@ function RoomPage() {
     />
   );
 
-  const presenterControls = filePresentation && ("media" in filePresentation ? (
-    <PresentationPlaybackControls key={filePresentation.track.id} source={filePresentation} />
-  ) : (
-    <div role="group" aria-label="Presentation pages" className="flex max-w-full min-w-0 items-center gap-1 rounded-lg border bg-card p-1 shadow-md">
-      <Button
-        type="button" variant="ghost" size="icon" className="size-8 shrink-0"
-        aria-label="Previous page"
-        disabled={changingPage || presentationPage <= 1}
-        onClick={() => void changePresentationPage(presentationPage - 1)}
+  const presenterControls =
+    filePresentation &&
+    ("media" in filePresentation ? (
+      <PresentationPlaybackControls key={filePresentation.track.id} source={filePresentation} />
+    ) : (
+      <div
+        role="group"
+        aria-label="Presentation pages"
+        className="flex max-w-full min-w-0 items-center gap-1 rounded-lg border bg-card p-1 shadow-md"
       >
-        <ChevronLeft aria-hidden="true" />
-      </Button>
-      <div className="min-w-0">
-        <p className="max-w-44 truncate text-xs font-semibold" title={filePresentation.name}>{filePresentation.name}</p>
-        <p aria-live="polite" className="text-xs text-muted-foreground">
-          {filePresentation.kind === "slides" ? "Slide" : "Page"} {presentationPage} of {filePresentation.pageCount}
-        </p>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-8 shrink-0"
+          aria-label="Previous page"
+          disabled={changingPage || presentationPage <= 1}
+          onClick={() => void changePresentationPage(presentationPage - 1)}
+        >
+          <ChevronLeft aria-hidden="true" />
+        </Button>
+        <div className="min-w-0">
+          <p className="max-w-44 truncate text-xs font-semibold" title={filePresentation.name}>
+            {filePresentation.name}
+          </p>
+          <p aria-live="polite" className="text-xs text-muted-foreground">
+            {filePresentation.kind === "slides" ? "Slide" : "Page"} {presentationPage} of{" "}
+            {filePresentation.pageCount}
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-8 shrink-0"
+          aria-label="Next page"
+          disabled={changingPage || presentationPage >= filePresentation.pageCount}
+          onClick={() => void changePresentationPage(presentationPage + 1)}
+        >
+          <ChevronRight aria-hidden="true" />
+        </Button>
       </div>
-      <Button
-        type="button" variant="ghost" size="icon" className="size-8 shrink-0"
-        aria-label="Next page"
-        disabled={changingPage || presentationPage >= filePresentation.pageCount}
-        onClick={() => void changePresentationPage(presentationPage + 1)}
-      >
-        <ChevronRight aria-hidden="true" />
-      </Button>
-    </div>
-  ));
+    ));
 
   const dedicatedControls = (
     <>
       {isHost && (
-        <CallButton
-          label={recording?.status === "starting" ? "Starting recording…" : recording ? "Stop recording" : "Start recording"}
-          icon={Circle}
-          pressed={Boolean(recording)}
-          tone={recording ? "muted" : "default"}
-          disabled={!connected || changingRecording || recording?.status === "starting"}
-          onClick={() => void toggleRecording()}
-        />
+        <div className="relative" data-toolbar-picker="">
+          <Button
+            type="button"
+            size="icon"
+            variant={recordingPickerOpen || recording ? "default" : "outline"}
+            className="shrink-0 min-[380px]:size-11 sm:size-12 [&_svg]:size-5"
+            disabled={!connected}
+            aria-label={recording ? "Active recording controls" : "Recording controls"}
+            aria-expanded={recordingPickerOpen}
+            aria-controls={recordingPickerOpen ? "room-recording-options" : undefined}
+            title={recording?.paused_at ? "Recording paused" : "Recording controls"}
+            onPointerEnter={(event) => enterToolbarPicker("recording", event)}
+            onPointerLeave={(event) => leaveToolbarPicker("recording", event)}
+            onClick={() => {
+              window.clearTimeout(pickerCloseTimer.current);
+              setToolbarPicker("recording");
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") setToolbarPicker(null);
+            }}
+          >
+            <Circle
+              aria-hidden="true"
+              className={recording && !recording.paused_at ? "fill-current" : ""}
+            />
+          </Button>
+          {recordingPickerOpen && (
+            <div
+              id="room-recording-options"
+              role="group"
+              aria-label="Recording actions"
+              onPointerEnter={(event) => enterToolbarPicker("recording", event)}
+              onPointerLeave={(event) => leaveToolbarPicker("recording", event)}
+              className="absolute bottom-full left-1/2 mb-2 flex -translate-x-1/2 gap-0.5 rounded-2xl border bg-card p-1 shadow-lg"
+            >
+              {!recording ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={changingRecording}
+                  onClick={() => void changeRecording("start")}
+                  className="h-auto flex-col gap-1 px-2 py-2 text-xs"
+                >
+                  <Circle aria-hidden="true" /> Start recording
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={
+                      changingRecording || !!recording.paused_at || recording.status !== "active"
+                    }
+                    onClick={() => void changeRecording("pause")}
+                    className="h-auto flex-col gap-1 px-2 py-2 text-xs"
+                  >
+                    <Pause aria-hidden="true" /> Pause
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={changingRecording || !recording.paused_at}
+                    onClick={() => void changeRecording("resume")}
+                    className="h-auto flex-col gap-1 px-2 py-2 text-xs"
+                  >
+                    <Play aria-hidden="true" /> Resume
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={
+                      changingRecording || (recording.status === "starting" && !recording.paused_at)
+                    }
+                    onClick={() => void changeRecording("stop")}
+                    className="h-auto flex-col gap-1 px-2 py-2 text-xs text-destructive"
+                  >
+                    <Square aria-hidden="true" /> Stop
+                  </Button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
       )}
       <Button
         type="button"
@@ -1232,7 +1609,9 @@ function RoomPage() {
   );
 
   return (
-    <main className={`flex flex-col overflow-hidden text-foreground ${immersive ? "room-presentation" : "relative h-dvh bg-background"}`}>
+    <main
+      className={`live-room flex flex-col overflow-hidden text-foreground ${immersive ? "room-presentation" : "relative h-dvh bg-background"}`}
+    >
       <input
         ref={presentationInput}
         type="file"
@@ -1246,12 +1625,19 @@ function RoomPage() {
         <div
           className={`h-16 items-center px-3 sm:px-5 ${showHeaderVideos ? "grid grid-cols-[minmax(0,1fr)_minmax(0,min(44rem,calc(100vw-12rem)))_minmax(0,1fr)] gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,min(44rem,calc(100vw-18rem)))_minmax(0,1fr)] sm:gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,min(44rem,calc(100vw-29rem)))_minmax(0,1fr)]" : "flex gap-3 sm:gap-4"}`}
         >
-          <div className={`flex min-w-0 flex-1 items-center ${showHeaderVideos ? "gap-2 lg:gap-3" : "gap-3 sm:gap-4"}`}>
+          <div
+            className={`flex min-w-0 flex-1 items-center ${showHeaderVideos ? "gap-2 lg:gap-3" : "gap-3 sm:gap-4"}`}
+          >
             <span
               className={`grid shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground ${showHeaderVideos ? "size-7 sm:size-9" : "size-9"}`}
-              title="Chalkline"
+              title="Klaslane"
             >
-              <BookOpen className="size-[18px]" strokeWidth={1.8} aria-label="Chalkline" role="img" />
+              <BookOpen
+                className="size-[18px]"
+                strokeWidth={1.8}
+                aria-label="Klaslane"
+                role="img"
+              />
             </span>
             <div className="min-w-0 flex-1">
               <h1
@@ -1269,27 +1655,37 @@ function RoomPage() {
           <div
             className={`flex shrink-0 items-center justify-end ${showHeaderVideos ? "gap-1.5 lg:gap-3" : "gap-3 sm:gap-4"}`}
           >
-            {recording?.status === "active" && (
+            {recording?.status === "starting" && !recording.paused_at && (
+              <span role="status" title="Starting recording"
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-muted text-xs font-semibold text-foreground ${headerBadge}`}>
+                <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
+                <span className="sr-only sm:not-sr-only">Starting recording</span>
+              </span>
+            )}
+            {recording && (recording.status === "active" || recording.paused_at) && (
               <span
                 role="status"
-                title="This class is being recorded"
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-destructive text-xs font-bold text-destructive-foreground ${headerBadge}`}
+                title={recording.paused_at ? "Recording paused" : "This class is being recorded"}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg text-xs font-bold ${recording.paused_at ? "bg-muted text-foreground" : "bg-destructive text-destructive-foreground"} ${headerBadge}`}
               >
                 <Radio className="size-3.5" aria-hidden="true" />
                 <span className={showHeaderVideos ? "sr-only lg:not-sr-only" : "hidden sm:inline"}>
-                  Recording
+                  {recording.paused_at ? "Recording paused" : "Recording"}
                 </span>
-                {!showHeaderVideos && <span className="sm:hidden">REC</span>}
+                {!showHeaderVideos && (
+                  <span className="sm:hidden">{recording.paused_at ? "Paused" : "REC"}</span>
+                )}
+                <RecordingTimer recording={recording} />
               </span>
             )}
             <span
               role="status"
-              title={showHeaderVideos ? statusLabel : undefined}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg text-xs font-semibold ${headerBadge} ${connected ? "bg-primary text-primary-foreground" : status === "lost" ? "bg-destructive text-destructive-foreground" : status === "ended" ? "bg-status-neutral text-white" : "bg-warning text-white"}`}
+              title={weakConnection ? "Weak connection" : showHeaderVideos ? statusLabel : undefined}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg text-xs font-semibold ${headerBadge} ${connected && !weakConnection ? "bg-primary text-primary-foreground" : status === "lost" ? "bg-destructive text-destructive-foreground" : status === "ended" ? "bg-status-neutral text-white" : "bg-warning text-white"}`}
             >
               <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
               <span className={showHeaderVideos ? "sr-only lg:not-sr-only" : undefined}>
-                {statusLabel}
+                {weakConnection ? "Weak connection" : statusLabel}
               </span>
             </span>
           </div>
@@ -1302,7 +1698,9 @@ function RoomPage() {
         )),
       )}
 
-      <div className={`relative flex min-h-0 flex-1 flex-col ${immersive ? "" : "gap-2 p-2 sm:gap-3 sm:p-3 md:flex-row"}`}>
+      <div
+        className={`relative flex min-h-0 flex-1 flex-col ${immersive ? "" : "gap-2 p-2 sm:gap-3 sm:p-3 md:flex-row"}`}
+      >
         <section
           className="relative min-h-0 min-w-0 flex-1"
           aria-label="Class stage"
@@ -1321,7 +1719,11 @@ function RoomPage() {
               presentationHeader={presentationHeader}
               presenterControls={presenterControls}
               {...(immersiveTrack
-                ? { immersiveTrack, immersiveControls: controlsVisible, drawerOpen: panel !== "none" }
+                ? {
+                    immersiveTrack,
+                    immersiveControls: controlsVisible,
+                    drawerOpen: panel !== "none",
+                  }
                 : {})}
             />
           ) : (
@@ -1346,7 +1748,10 @@ function RoomPage() {
             </div>
           )}
 
-          <div hidden={immersive} className="absolute top-2.5 left-2.5 z-10 flex max-w-[calc(100%-4rem)] flex-wrap gap-2 sm:top-4 sm:left-4">
+          <div
+            hidden={immersive}
+            className="absolute top-2.5 left-2.5 z-10 flex max-w-[calc(100%-4rem)] flex-wrap gap-2 sm:top-4 sm:left-4"
+          >
             {waiting.length > 0 && (
               <button
                 type="button"
@@ -1410,19 +1815,11 @@ function RoomPage() {
             ))}
           </div>
 
-          {whiteboard && !immersive && (
-            <Whiteboard
-              classId={id}
-              ptoken={ptoken}
-              canDraw={canDraw || isHost}
-              socket={socketRef.current}
-              onClose={() => setWhiteboard(false)}
-            />
-          )}
           {immersiveTrack && !controlsVisible && (
             <button
               type="button"
               aria-label="Show presentation controls"
+              data-room-hover-exempt=""
               className="absolute inset-0 z-20 flex cursor-pointer items-end justify-center pb-4 focus-visible:-outline-offset-4"
               onClick={() => setPresentationControls({ track: immersiveTrack, panel: "none" })}
             >
@@ -1436,9 +1833,7 @@ function RoomPage() {
         {panel !== "none" && (
           <aside
             id="room-panel"
-            aria-label={
-              panel === "tools" ? "Class tools" : panel === "people" ? "People" : "Class chat"
-            }
+            aria-label={panel === "tools" ? "Notes" : panel === "people" ? "People" : "Class chat"}
             className={`z-30 flex min-h-0 shrink-0 flex-col overflow-hidden border border-border bg-card ${immersive ? "absolute top-0 right-0 bottom-[4.5rem] w-[min(22rem,58%)] rounded-l-xl shadow-lg" : `rounded-2xl md:static md:h-auto md:w-72 lg:w-80 ${panel === "people" ? "h-[min(38%,14rem)]" : "absolute inset-x-2 bottom-0 h-[min(78%,26rem)] shadow-lg md:shadow-none"}`}`}
           >
             <div className="flex h-14 shrink-0 items-center gap-2.5 border-b border-border px-4">
@@ -1450,7 +1845,7 @@ function RoomPage() {
                   ? "Class chat"
                   : panel === "people"
                     ? `People (${tiles.length})`
-                    : "Class tools"}
+                    : "Notes"}
               </h2>
               <Button
                 type="button"
@@ -1534,26 +1929,6 @@ function RoomPage() {
 
             {panel === "people" && (
               <div className="min-h-0 flex-1 overflow-y-auto p-3">
-                {isHost && klass?.classroom_id && klass.allow_guests && (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    className="mb-3 w-full justify-start rounded-xl"
-                    onClick={async () => {
-                      try {
-                        const invitation = await api.invite(id);
-                        await navigator.clipboard.writeText(invitation.join_url);
-                        toast.success("Guest link copied");
-                      } catch (err) {
-                        toast.error(
-                          err instanceof Error ? err.message : "Could not copy a guest link.",
-                        );
-                      }
-                    }}
-                  >
-                    <Copy className="size-4" /> Copy guest link
-                  </Button>
-                )}
                 {isHost && klass?.join_code && (
                   <Button
                     type="button"
@@ -1571,6 +1946,55 @@ function RoomPage() {
                     <Copy className="size-4" /> Copy room code{" "}
                     <span className="ml-auto font-mono text-xs">{klass.join_code}</span>
                   </Button>
+                )}
+                {mediaHost && klass && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="mb-3 w-full justify-start rounded-xl"
+                    onClick={async () => {
+                      try {
+                        const url =
+                          klass.classroom_id && !klass.allow_guests
+                            ? new URL(`/join/${id}`, window.location.origin).href
+                            : (await api.invite(id)).join_url;
+                        await navigator.clipboard.writeText(url);
+                        toast.success("Invite link copied");
+                      } catch {
+                        toast.error("Could not copy the invite link.");
+                      }
+                    }}
+                  >
+                    <Copy className="size-4" /> Copy invite link
+                  </Button>
+                )}
+                {mediaHost && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={!connected || moderatingMedia}
+                        className="mb-3 w-full justify-start rounded-xl"
+                      >
+                        <MicOff className="size-4" /> Student media controls
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start">
+                      <DropdownMenuItem onSelect={() => setMediaLock("mic", true)}>
+                        Lock all microphones
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => setMediaLock("mic", false)}>
+                        Unlock all microphones
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => setMediaLock("camera", true)}>
+                        Lock all cameras
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => setMediaLock("camera", false)}>
+                        Unlock all cameras
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 )}
                 {waiting.length > 0 && (
                   <section className="mb-3 rounded-xl border border-primary bg-card p-2.5">
@@ -1715,24 +2139,12 @@ function RoomPage() {
                       key={tile.identity}
                       className="flex items-center gap-2.5 rounded-xl px-2 py-1.5 text-sm hover:bg-muted"
                     >
-                      {tile.avatarVersion && tile.participantId && ptoken ? (
-                        <PeopleAvatar
-                          key={tile.avatarVersion}
-                          name={tile.name}
-                          roomId={id}
-                          participantId={tile.participantId}
-                          version={tile.avatarVersion}
-                          token={ptoken}
-                        />
-                      ) : (
-                        <ParticipantAvatar name={tile.name} className="size-8 text-xs" />
-                      )}
-                      <span className="min-w-0 flex-1 truncate font-semibold">
-                        {tile.name}
-                        {tile.isLocal && (
-                          <span className="text-xs text-muted-foreground"> (you)</span>
-                        )}
-                      </span>
+                      <PeopleIdentity
+                        key={tile.avatarVersion ?? tile.identity}
+                        tile={tile}
+                        roomId={id}
+                        token={ptoken}
+                      />
                       {!tile.micEnabled && (
                         <MicOff
                           className="size-4 shrink-0 text-muted-foreground"
@@ -1766,6 +2178,24 @@ function RoomPage() {
                             </Button>
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end">
+                            {(["mic", "camera"] as const).map((device) => {
+                              const participantId = tile.participantId;
+                              const locked =
+                                participantId &&
+                                mediaLocks?.participants[participantId]?.[`${device}_locked`];
+                              return (
+                                <DropdownMenuItem
+                                  key={device}
+                                  disabled={moderatingMedia || locked == null}
+                                  onSelect={() => {
+                                    if (participantId) setMediaLock(device, !locked, participantId);
+                                  }}
+                                >
+                                  {locked ? "Unlock" : "Lock"}{" "}
+                                  {device === "mic" ? "microphone" : "camera"}
+                                </DropdownMenuItem>
+                              );
+                            })}
                             <DropdownMenuItem
                               disabled={moderatingMedia || !tile.micEnabled}
                               onSelect={() => {
@@ -1794,52 +2224,75 @@ function RoomPage() {
                     </li>
                   ))}
                 </ul>
+                {((isHost && klass?.classroom_id) || tasks.length > 0) && (
+                  <details className="mt-3 rounded-lg border p-2">
+                    <summary className="cursor-pointer text-sm font-semibold">
+                      Class activities
+                    </summary>
+                    {isHost && klass?.classroom_id && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="mt-2 w-full justify-start rounded-xl"
+                        disabled={!connected}
+                        onClick={() =>
+                          void api
+                            .snapshotAttendance(id)
+                            .then((result) =>
+                              toast.success(
+                                `Attendance captured for ${result.rows.filter((row) => row.snapshot).length} students`,
+                              ),
+                            )
+                            .catch((error) =>
+                              toast.error(
+                                error instanceof Error
+                                  ? error.message
+                                  : "Could not take attendance",
+                              ),
+                            )
+                        }
+                      >
+                        <Users className="size-4" /> Take attendance now
+                      </Button>
+                    )}
+                    <section className="mt-5">
+                      {tasks.length === 0 && (
+                        <p className="mt-2 text-sm text-muted-foreground">
+                          No activities have been shared yet.
+                        </p>
+                      )}
+                      {tasks.map((task) => (
+                        <TaskCard
+                          key={task.id}
+                          task={task}
+                          classId={id}
+                          ptoken={ptoken}
+                          onDone={() => api.tasks(id, ptoken).then(setTasks)}
+                        />
+                      ))}
+                    </section>
+                  </details>
+                )}
               </div>
             )}
 
             {panel === "tools" && (
-              <div className="min-h-0 flex-1 overflow-y-auto p-3">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  className="w-full justify-start rounded-xl"
-                  onClick={openWhiteboard}
-                  disabled={!connected}
-                >
-                  <Pencil className="size-4" /> Open whiteboard
-                </Button>
-                {isHost && klass?.classroom_id && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="mt-2 w-full justify-start rounded-xl"
-                    disabled={!connected}
-                    onClick={() => void api.snapshotAttendance(id)
-                      .then((result) => toast.success(`Attendance captured for ${result.rows.filter((row) => row.snapshot).length} students`))
-                      .catch((error) => toast.error(error instanceof Error ? error.message : "Could not take attendance"))}
-                  >
-                    <Users className="size-4" /> Take attendance now
-                  </Button>
+              <div className="flex min-h-0 flex-1 flex-col p-3">
+                {noteOwner && klass ? (
+                  <PrivateNotes
+                    key={`${noteOwner.id}:${klass.classroom_id ?? id}`}
+                    userId={noteOwner.id}
+                    classId={id}
+                    classroomId={klass.classroom_id}
+                    fillPanel
+                  />
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    {join?.participant.role === "guest"
+                      ? "Sign in to save private notes."
+                      : "Loading your notes…"}
+                  </p>
                 )}
-                <section className="mt-5">
-                  <h3 className="text-xs font-bold tracking-wide text-muted-foreground uppercase">
-                    Class activities
-                  </h3>
-                  {tasks.length === 0 && (
-                    <p className="mt-2 text-sm text-muted-foreground">
-                      No activities have been shared yet.
-                    </p>
-                  )}
-                  {tasks.map((task) => (
-                    <TaskCard
-                      key={task.id}
-                      task={task}
-                      classId={id}
-                      ptoken={ptoken}
-                      onDone={() => api.tasks(id, ptoken).then(setTasks)}
-                    />
-                  ))}
-                </section>
               </div>
             )}
           </aside>
@@ -1848,172 +2301,234 @@ function RoomPage() {
 
       {immersive ? (
         controlsVisible && (
-          <footer aria-label="Presentation controls" onPointerOver={closePickerOverOtherControl} className="room-presentation-controls absolute inset-x-0 bottom-0 z-40 flex flex-wrap items-center justify-center gap-1.5 border-t bg-card py-1.5">
+          <footer
+            aria-label="Presentation controls"
+            onPointerOver={closePickerOverOtherControl}
+            className="room-presentation-controls absolute inset-x-0 bottom-0 z-40 flex flex-wrap items-center justify-center gap-1.5 border-t bg-card py-1.5"
+          >
             <CallButton
-              label={micOn ? "Mute microphone" : "Unmute microphone"}
+              label={
+                mediaBlocked.mic
+                  ? "Microphone locked by host"
+                  : micOn
+                    ? "Mute microphone"
+                    : "Unmute microphone"
+              }
               icon={micOn ? Mic : MicOff}
               tone={micOn ? "default" : "muted"}
               onClick={() => void changeMedia("mic")}
-              disabled={!connected || Boolean(changingDevice)}
+              disabled={!connected || Boolean(changingDevice) || mediaBlocked.mic}
             />
             <CallButton
-              label={camOn ? "Turn camera off" : "Turn camera on"}
+              label={
+                mediaBlocked.camera
+                  ? "Camera locked by host"
+                  : camOn
+                    ? "Turn camera off"
+                    : "Turn camera on"
+              }
               icon={camOn ? VideoIcon : VideoOff}
               tone={camOn ? "default" : "muted"}
               onClick={() => void changeMedia("camera")}
-              disabled={!connected || Boolean(changingDevice)}
+              disabled={!connected || Boolean(changingDevice) || mediaBlocked.camera}
             />
-            <CallButton label="People" icon={Users} pressed={panel === "people"} onClick={() => togglePanel("people")} />
-            <CallButton label="Chat" icon={MessageSquare} pressed={panel === "chat"} onClick={() => togglePanel("chat")} />
-            <CallButton label="Class tools" icon={ClipboardList} pressed={panel === "tools"} onClick={() => togglePanel("tools")} />
+            <CallButton
+              label="People"
+              icon={Users}
+              pressed={panel === "people"}
+              onClick={() => togglePanel("people")}
+            />
+            <CallButton
+              label="Chat"
+              icon={MessageSquare}
+              pressed={panel === "chat"}
+              onClick={() => togglePanel("chat")}
+            />
+            <CallButton
+              label="Notes"
+              icon={ClipboardList}
+              pressed={panel === "tools"}
+              onClick={() => togglePanel("tools")}
+            />
             {audioBlocked && connected && (
-              <CallButton label="Enable audio" icon={Volume2} onClick={() => void roomRef.current?.startAudio().catch(() => toast.error("Could not enable audio."))} />
+              <CallButton
+                label="Enable audio"
+                icon={Volume2}
+                onClick={() =>
+                  void roomRef.current
+                    ?.startAudio()
+                    .catch(() => toast.error("Could not enable audio."))
+                }
+              />
             )}
             {shareControl}
             {dedicatedControls}
             <CallButton label="Fullscreen presentation" icon={Maximize} onClick={fullScreen} />
-            <CallButton label="Hide presentation controls" icon={Minimize} onClick={() => setPresentationControls(undefined)} />
-            <Button type="button" variant="outline" className="h-10" onClick={closePresentation}>Back to call</Button>
+            <CallButton
+              label="Hide presentation controls"
+              icon={Minimize}
+              onClick={() => setPresentationControls(undefined)}
+            />
+            <Button type="button" variant="outline" className="h-10" onClick={closePresentation}>
+              Back to call
+            </Button>
           </footer>
         )
       ) : (
-      <footer onPointerOver={closePickerOverOtherControl} className="relative z-40 grid shrink-0 grid-cols-1 items-center gap-2 border-t bg-card px-2 pt-2.5 pb-[max(.5rem,env(safe-area-inset-bottom))] xl:grid-cols-[1fr_auto_1fr] lg:gap-4 lg:px-4 lg:py-3">
-        <div className="hidden min-w-0 items-center gap-2 text-xs font-semibold text-muted-foreground xl:flex">
-          <LayoutGrid className="size-4 shrink-0" />
-          <span>{roomLayouts[layout]} layout</span>
-        </div>
-        <div
-          role="group"
-          aria-label="Call controls"
-          className="flex flex-wrap items-center justify-center gap-1 min-[380px]:gap-1.5 sm:gap-2"
+        <footer
+          onPointerOver={closePickerOverOtherControl}
+          className="relative z-40 grid shrink-0 grid-cols-1 items-center gap-2 border-t bg-card px-2 pt-2.5 pb-[max(.5rem,env(safe-area-inset-bottom))] xl:grid-cols-[1fr_auto_1fr] lg:gap-4 lg:px-4 lg:py-3"
         >
-          <CallButton
-            label={micOn ? "Mute microphone" : "Unmute microphone"}
-            icon={micOn ? Mic : MicOff}
-            onClick={() => void changeMedia("mic")}
-            tone={micOn ? "default" : "muted"}
-            disabled={!connected || Boolean(changingDevice)}
-          />
-          <CallButton
-            label={camOn ? "Turn camera off" : "Turn camera on"}
-            icon={camOn ? VideoIcon : VideoOff}
-            onClick={() => void changeMedia("camera")}
-            tone={camOn ? "default" : "muted"}
-            disabled={!connected || Boolean(changingDevice)}
-          />
-          {shareControl}
-          <CallButton
-            label={handRaised ? "Lower hand" : "Raise hand"}
-            icon={Hand}
-            onClick={() =>
-              handRaised ? socketRef.current?.lowerHand() : socketRef.current?.raiseHand()
-            }
-            pressed={handRaised}
-            tone={handRaised ? "active" : "default"}
-            disabled={!connected || !socketOpen}
-          />
-          <RoomSettings
-            classId={id}
-            room={roomRef.current}
-            local={tiles.find((tile) => tile.isLocal)}
-            connected={connected}
-            audioBlocked={audioBlocked}
-            layout={layout}
-            onLayoutChange={changeLayout}
-            shareMode={shareMode}
-            onShareModeChange={(mode) => {
-              setShareMode(mode);
-              rememberCallPreferences(roomPreferenceOwner(join), { screenShareMode: mode });
-            }}
-            sharingScreen={sharingScreen}
-            {...(isHost ? { onEndSession: () => void endSession() } : {})}
-          />
-          <Button
-            ref={layoutButton}
-            type="button"
-            variant={layoutPickerOpen ? "default" : "outline"}
-            size="icon"
-            className="shrink-0 min-[380px]:size-11 sm:size-12 [&_svg]:size-5"
-            title={`Layout: ${roomLayouts[layout]}`}
-            aria-label={`Layout: ${roomLayouts[layout]}`}
-            aria-expanded={layoutPickerOpen}
-            aria-controls={layoutPickerOpen ? "room-layout-options" : undefined}
-            data-toolbar-picker=""
-            onPointerEnter={(event) => enterToolbarPicker("layout", event)}
-            onPointerLeave={(event) => leaveToolbarPicker("layout", event)}
-            onClick={() => toggleToolbarPicker("layout")}
+          <div className="hidden min-w-0 items-center gap-2 text-xs font-semibold text-muted-foreground xl:flex">
+            <LayoutGrid className="size-4 shrink-0" />
+            <span>{roomLayouts[layout]} layout</span>
+          </div>
+          <div
+            role="group"
+            aria-label="Call controls"
+            className="flex flex-wrap items-center justify-center gap-1 min-[380px]:gap-1.5 sm:gap-2"
           >
-            <LayoutGrid aria-hidden="true" />
-          </Button>
-          {layoutPickerOpen && (
-            <div
-              id="room-layout-options"
-              role="group"
-              aria-label="Choose a layout"
+            <CallButton
+              label={
+                mediaBlocked.mic
+                  ? "Microphone locked by host"
+                  : micOn
+                    ? "Mute microphone"
+                    : "Unmute microphone"
+              }
+              icon={micOn ? Mic : MicOff}
+              onClick={() => void changeMedia("mic")}
+              tone={micOn ? "default" : "muted"}
+              disabled={!connected || Boolean(changingDevice) || mediaBlocked.mic}
+            />
+            <CallButton
+              label={
+                mediaBlocked.camera
+                  ? "Camera locked by host"
+                  : camOn
+                    ? "Turn camera off"
+                    : "Turn camera on"
+              }
+              icon={camOn ? VideoIcon : VideoOff}
+              onClick={() => void changeMedia("camera")}
+              tone={camOn ? "default" : "muted"}
+              disabled={!connected || Boolean(changingDevice) || mediaBlocked.camera}
+            />
+            {shareControl}
+            <CallButton
+              label={handRaised ? "Lower hand" : "Raise hand"}
+              icon={Hand}
+              onClick={() =>
+                handRaised ? socketRef.current?.lowerHand() : socketRef.current?.raiseHand()
+              }
+              pressed={handRaised}
+              tone={handRaised ? "active" : "default"}
+              disabled={!connected || !socketOpen}
+            />
+            <RoomSettings
+              classId={id}
+              room={roomRef.current}
+              local={tiles.find((tile) => tile.isLocal)}
+              connected={connected}
+              audioBlocked={audioBlocked}
+              layout={layout}
+              onLayoutChange={changeLayout}
+              shareMode={shareMode}
+              onShareModeChange={(mode) => {
+                setShareMode(mode);
+                rememberCallPreferences(roomPreferenceOwner(join), { screenShareMode: mode });
+              }}
+              sharingScreen={sharingScreen}
+              {...(isHost ? { onEndSession: () => void endSession() } : {})}
+            />
+            <Button
+              ref={layoutButton}
+              type="button"
+              variant={layoutPickerOpen ? "default" : "outline"}
+              size="icon"
+              className="shrink-0 min-[380px]:size-11 sm:size-12 [&_svg]:size-5"
+              title={`Layout: ${roomLayouts[layout]}`}
+              aria-label={`Layout: ${roomLayouts[layout]}`}
+              aria-expanded={layoutPickerOpen}
+              aria-controls={layoutPickerOpen ? "room-layout-options" : undefined}
               data-toolbar-picker=""
               onPointerEnter={(event) => enterToolbarPicker("layout", event)}
               onPointerLeave={(event) => leaveToolbarPicker("layout", event)}
-              className="absolute bottom-full left-1/2 mb-2 flex max-w-[calc(100%-1rem)] -translate-x-1/2 gap-0.5 overflow-x-auto rounded-2xl border bg-card p-1 shadow-lg sm:gap-1"
+              onClick={() => toggleToolbarPicker("layout")}
             >
-              {layoutChoices.map(({ value, icon: Icon, description }) => (
-                <Button
-                  key={value}
-                  type="button"
-                  variant={layout === value ? "default" : "ghost"}
-                  title={description}
-                  aria-pressed={layout === value}
-                  className="h-auto min-w-14 shrink-0 flex-col gap-1 px-2 py-2 text-xs sm:min-w-20"
-                  onClick={() => {
-                    changeLayout(value);
-                    setToolbarPicker(null);
-                    layoutButton.current?.focus();
-                  }}
-                >
-                  <Icon aria-hidden="true" />
-                  {roomLayouts[value]}
-                </Button>
-              ))}
-            </div>
-          )}
-          {touchRoom && remotePresentation && (
-            <CallButton
-              label="Open presentation view"
-              icon={Maximize}
-              onClick={() => {
-                setDismissedPresentation(undefined);
-                setRequestedPresentation(remotePresentation);
-              }}
-            />
-          )}
-          {dedicatedControls}
-          <CallButton label="Leave class" icon={PhoneOff} onClick={leave} tone="danger" />
-        </div>
-        <div
-          role="group"
-          aria-label="Class panels"
-          className="flex justify-center gap-1.5 sm:gap-2 xl:justify-end"
-        >
-          {(
-            [
-              ["people", Users, "People"],
-              ["chat", MessageSquare, "Chat"],
-              ["tools", ClipboardList, "Class tools"],
-            ] as const
-          ).map(([key, Icon, label]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => togglePanel(key)}
-              aria-expanded={panel === key}
-              aria-controls={panel === key ? "room-panel" : undefined}
-              className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold transition-colors lg:h-11 ${panel === key ? "border-primary bg-primary text-primary-foreground hover:bg-primary-hover" : "border-input bg-card text-foreground hover:bg-muted"}`}
-            >
-              <Icon className="size-4" /> {label}
-              {key === "people" && <span className="text-[10px] tabular-nums">{tiles.length}</span>}
-            </button>
-          ))}
-        </div>
-      </footer>
+              <LayoutGrid aria-hidden="true" />
+            </Button>
+            {layoutPickerOpen && (
+              <div
+                id="room-layout-options"
+                role="group"
+                aria-label="Choose a layout"
+                data-toolbar-picker=""
+                onPointerEnter={(event) => enterToolbarPicker("layout", event)}
+                onPointerLeave={(event) => leaveToolbarPicker("layout", event)}
+                className="absolute bottom-full left-1/2 mb-2 flex max-w-[calc(100%-1rem)] -translate-x-1/2 gap-0.5 overflow-x-auto rounded-2xl border bg-card p-1 shadow-lg sm:gap-1"
+              >
+                {layoutChoices.map(({ value, icon: Icon, description }) => (
+                  <Button
+                    key={value}
+                    type="button"
+                    variant={layout === value ? "default" : "ghost"}
+                    title={description}
+                    aria-pressed={layout === value}
+                    className="h-auto min-w-14 shrink-0 flex-col gap-1 px-2 py-2 text-xs sm:min-w-20"
+                    onClick={() => {
+                      changeLayout(value);
+                      setToolbarPicker(null);
+                      layoutButton.current?.focus();
+                    }}
+                  >
+                    <Icon aria-hidden="true" />
+                    {roomLayouts[value]}
+                  </Button>
+                ))}
+              </div>
+            )}
+            {touchRoom && remotePresentation && (
+              <CallButton
+                label="Open presentation view"
+                icon={Maximize}
+                onClick={() => {
+                  setDismissedPresentation(undefined);
+                  setRequestedPresentation(remotePresentation);
+                }}
+              />
+            )}
+            {dedicatedControls}
+            <CallButton label="Leave class" icon={PhoneOff} onClick={leave} tone="danger" />
+          </div>
+          <div
+            role="group"
+            aria-label="Class panels"
+            className="flex justify-center gap-1.5 sm:gap-2 xl:justify-end"
+          >
+            {(
+              [
+                ["people", Users, "People"],
+                ["chat", MessageSquare, "Chat"],
+                ["tools", ClipboardList, "Notes"],
+              ] as const
+            ).map(([key, Icon, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => togglePanel(key)}
+                aria-expanded={panel === key}
+                aria-controls={panel === key ? "room-panel" : undefined}
+                className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold transition-colors lg:h-11 ${panel === key ? "border-primary bg-primary text-primary-foreground hover:bg-primary-hover" : "border-input bg-card text-foreground hover:bg-muted"}`}
+              >
+                <Icon className="size-4" /> {label}
+                {key === "people" && (
+                  <span className="text-[10px] tabular-nums">{tiles.length}</span>
+                )}
+              </button>
+            ))}
+          </div>
+        </footer>
       )}
     </main>
   );
@@ -2059,165 +2574,6 @@ function TaskCard({
       )}
       {sent && <p className="mt-2 text-[11px] text-success">Answer submitted</p>}
       {!task.is_open && <p className="mt-2 text-[11px] text-muted-foreground">Closed by host</p>}
-    </div>
-  );
-}
-
-function Whiteboard({
-  classId,
-  ptoken,
-  canDraw,
-  socket,
-  onClose,
-}: {
-  classId: string;
-  ptoken: string;
-  canDraw: boolean;
-  socket: RoomSocket | null;
-  onClose: () => void;
-}) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [page, setPage] = useState(0);
-  const [color, setColor] = useState("#23362c");
-  const [width, setWidth] = useState(3);
-  const [tool, setTool] = useState<"pen" | "highlighter" | "eraser">("pen");
-  const strokesRef = useRef<Stroke[]>([]);
-  const drawing = useRef(false);
-  const current = useRef<Stroke | null>(null);
-
-  const redraw = useCallback(() => {
-    const canvas = canvasRef.current;
-    const ctx = canvas?.getContext("2d");
-    if (!canvas || !ctx) return;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    const strokes = current.current ? [...strokesRef.current, current.current] : strokesRef.current;
-    for (const stroke of strokes) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.strokeStyle = stroke.color.toLowerCase() === "#f8fafc" ? "#23362c" : stroke.color;
-      ctx.lineWidth = stroke.width;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      ctx.globalAlpha = stroke.tool === "highlighter" ? 0.35 : 1;
-      if (stroke.tool === "eraser") ctx.globalCompositeOperation = "destination-out";
-      stroke.points.forEach((point, index) =>
-        index === 0 ? ctx.moveTo(point.x, point.y) : ctx.lineTo(point.x, point.y),
-      );
-      ctx.stroke();
-      ctx.restore();
-    }
-  }, []);
-
-  useEffect(() => {
-    api
-      .whiteboard(classId, ptoken)
-      .then((pages) => {
-        strokesRef.current = pages.find((p) => p.page_index === page)?.strokes ?? [];
-        redraw();
-      })
-      .catch(() => undefined);
-  }, [classId, ptoken, page, redraw]);
-
-  function pos(e: React.PointerEvent<HTMLCanvasElement>) {
-    const rect = e.currentTarget.getBoundingClientRect();
-    return {
-      x: ((e.clientX - rect.left) / rect.width) * e.currentTarget.width,
-      y: ((e.clientY - rect.top) / rect.height) * e.currentTarget.height,
-    };
-  }
-
-  function start(e: React.PointerEvent<HTMLCanvasElement>) {
-    if (!canDraw) return;
-    drawing.current = true;
-    current.current = {
-      tool,
-      color,
-      width: tool === "eraser" ? width * 6 : width,
-      points: [pos(e)],
-    };
-  }
-  function move(e: React.PointerEvent<HTMLCanvasElement>) {
-    if (!drawing.current || !current.current) return;
-    current.current.points.push(pos(e));
-    redraw();
-  }
-  async function end() {
-    if (!drawing.current || !current.current) return;
-    drawing.current = false;
-    const stroke = current.current;
-    current.current = null;
-    strokesRef.current = [...strokesRef.current, stroke];
-    socket?.stroke(page, stroke);
-    try {
-      await api.saveWhiteboard(classId, ptoken, page, strokesRef.current);
-    } catch {
-      toast.error("Could not save the whiteboard");
-    }
-  }
-
-  return (
-    <div className="absolute inset-2 z-20 flex flex-col rounded-xl border border-border bg-card">
-      <div className="flex flex-wrap items-center gap-2 border-b border-border p-2">
-        <span className="text-sm font-semibold">Whiteboard</span>
-        <div className="ml-2 flex gap-1">
-          {(["pen", "highlighter", "eraser"] as const).map((t) => (
-            <Button
-              key={t}
-              size="sm"
-              variant={tool === t ? "secondary" : "ghost"}
-              onClick={() => setTool(t)}
-              className="capitalize"
-            >
-              {t}
-            </Button>
-          ))}
-        </div>
-        <input
-          type="color"
-          value={color}
-          onChange={(e) => setColor(e.target.value)}
-          aria-label="Ink colour"
-          className="ml-2 h-7 w-8 rounded border border-input bg-transparent"
-        />
-        <input
-          type="range"
-          min={1}
-          max={12}
-          value={width}
-          onChange={(e) => setWidth(Number(e.target.value))}
-          aria-label="Stroke width"
-          className="w-24"
-        />
-        <div className="ml-auto flex items-center gap-1">
-          <Button size="sm" variant="ghost" onClick={() => setPage((p) => Math.max(0, p - 1))}>
-            Prev
-          </Button>
-          <span className="text-xs text-muted-foreground">Page {page + 1}</span>
-          <Button size="sm" variant="ghost" onClick={() => setPage((p) => p + 1)}>
-            Next
-          </Button>
-          <Button size="sm" variant="ghost" onClick={onClose}>
-            Close
-          </Button>
-        </div>
-      </div>
-      <canvas
-        ref={canvasRef}
-        width={1600}
-        height={900}
-        onPointerDown={start}
-        onPointerMove={move}
-        onPointerUp={end}
-        onPointerLeave={end}
-        className={`min-h-0 flex-1 touch-none bg-white ${
-          canDraw ? "cursor-crosshair" : "cursor-not-allowed"
-        }`}
-      />
-      {!canDraw && (
-        <p className="p-2 text-center text-xs text-muted-foreground">
-          The host has not granted you drawing access.
-        </p>
-      )}
     </div>
   );
 }

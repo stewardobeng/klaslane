@@ -15,7 +15,7 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from .. import livekit_svc
-from ..deps import CurrentUser, DbSession, get_managed_class
+from ..deps import CurrentUser, DbSession, get_classroom, get_managed_class
 from ..livekit_connection import class_connection
 from ..models import AttendancePresence, AttendanceSettings, Class, ClassParticipant, Classroom, ClassroomMembership, ClassStatus, User, UserRole, utcnow
 
@@ -87,9 +87,14 @@ def merge_intervals(intervals):
     return merged
 
 
-def report(db, klass):
+def classroom_rules(classroom: Classroom) -> Rules:
+    return Rules.model_validate(classroom.attendance_rules or {})
+
+
+def report(db, klass, rules: Rules | None = None):
     row = db.get(AttendanceSettings, klass.id)
-    rules = Rules.model_validate(row.rules if row else {})
+    if rules is None:
+        rules = classroom_rules(db.get(Classroom, klass.classroom_id))
     students = row.roster if row and row.roster is not None else roster(db, klass)
     now = utcnow()
     end = klass.ended_at or now
@@ -130,14 +135,6 @@ def get_attendance(class_id: uuid.UUID, user: CurrentUser, db: DbSession):
     return report(db, managed(db, class_id, user))
 
 
-@router.put("/classes/{class_id}/attendance")
-def set_attendance(class_id: uuid.UUID, rules: Rules, user: CurrentUser, db: DbSession):
-    klass = managed(db, class_id, user)
-    settings(db, class_id).rules = rules.model_dump()
-    db.commit()
-    return report(db, klass)
-
-
 @router.post("/classes/{class_id}/attendance/snapshot")
 async def snapshot_attendance(class_id: uuid.UUID, user: CurrentUser, db: DbSession):
     klass = managed(db, class_id, user)
@@ -161,14 +158,14 @@ async def snapshot_attendance(class_id: uuid.UUID, user: CurrentUser, db: DbSess
     return report(db, klass)
 
 
-def csv_report(db, classes):
+def csv_report(db, classes, rules: Rules | None = None):
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow(("Session", "Session start", "Student", "Minutes connected", "First joined", "Last seen", "Automatic attendance", "Manual snapshot", "Snapshot time"))
     def cell(value):
         return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) else value
     for klass in classes:
-        data = report(db, klass)
+        data = report(db, klass, rules)
         for row in data["rows"]:
             writer.writerow((cell(klass.title), klass.start_at.isoformat(), cell(row["name"]), row["minutes"],
                              row["first_join"], row["last_seen"], "Unavailable" if row["automatic"] is None else ("Present" if row["automatic"] else "Absent"),
@@ -182,20 +179,33 @@ def session_csv(class_id: uuid.UUID, user: CurrentUser, db: DbSession):
     return csv_report(db, [managed(db, class_id, user)])
 
 
-def classroom_sessions(db, classroom_id, user):
-    classroom = db.get(Classroom, classroom_id)
-    if not classroom or (classroom.host_id != user.id and user.role != UserRole.admin):
-        raise HTTPException(403, "Only the classroom instructor or an administrator can access this report")
+def classroom_sessions(db, classroom_id):
     return db.scalars(select(Class).where(Class.classroom_id == classroom_id,
                       Class.status.in_((ClassStatus.live, ClassStatus.ended))).order_by(Class.start_at)).all()
 
 
+@router.get("/classrooms/{classroom_id}/attendance/rules", response_model=Rules)
+def get_classroom_rules(classroom_id: uuid.UUID, user: CurrentUser, db: DbSession):
+    return classroom_rules(get_classroom(db, classroom_id, user, manage=True))
+
+
+@router.put("/classrooms/{classroom_id}/attendance/rules", response_model=Rules)
+def set_classroom_rules(classroom_id: uuid.UUID, rules: Rules, user: CurrentUser, db: DbSession):
+    classroom = get_classroom(db, classroom_id, user, manage=True)
+    classroom.attendance_rules = rules.model_dump()
+    db.commit()
+    return rules
+
+
 @router.get("/classrooms/{classroom_id}/attendance")
 def classroom_report(classroom_id: uuid.UUID, user: CurrentUser, db: DbSession):
-    return [dict(id=klass.id, title=klass.title, start_at=klass.start_at, **report(db, klass))
-            for klass in classroom_sessions(db, classroom_id, user)]
+    classroom = get_classroom(db, classroom_id, user, manage=True)
+    rules = classroom_rules(classroom)
+    return [dict(id=klass.id, title=klass.title, start_at=klass.start_at, **report(db, klass, rules))
+            for klass in classroom_sessions(db, classroom_id)]
 
 
 @router.get("/classrooms/{classroom_id}/attendance.csv")
 def classroom_csv(classroom_id: uuid.UUID, user: CurrentUser, db: DbSession):
-    return csv_report(db, classroom_sessions(db, classroom_id, user))
+    classroom = get_classroom(db, classroom_id, user, manage=True)
+    return csv_report(db, classroom_sessions(db, classroom_id), classroom_rules(classroom))

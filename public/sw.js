@@ -1,4 +1,4 @@
-const offlineCache = "chalkline-offline-v1";
+const offlineCache = "klaslane-offline-v1";
 const offlinePage = "/offline.html";
 
 self.addEventListener("install", (event) => {
@@ -12,7 +12,7 @@ self.addEventListener("activate", (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key.startsWith("chalkline-offline-") && key !== offlineCache)
+            .filter((key) => key.startsWith("klaslane-offline-") && key !== offlineCache)
             .map((key) => caches.delete(key)),
         ),
       ),

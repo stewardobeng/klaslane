@@ -11,8 +11,8 @@ import { signUp } from "@/lib/session";
 export const Route = createFileRoute("/register")({
   head: () => ({
     meta: [
-      { title: "Create account — Chalkline" },
-      { name: "description", content: "Create your Chalkline account." },
+      { title: "Create account — Klaslane" },
+      { name: "description", content: "Create your Klaslane account." },
     ],
   }),
   component: Register,
@@ -24,6 +24,7 @@ function Register() {
     name: "",
     email: "",
     password: "",
+    code: "",
     role: "student" as "student" | "instructor",
   });
   const [busy, setBusy] = useState(false);
@@ -40,9 +41,22 @@ function Register() {
     setBusy(true);
     setError(null);
     try {
-      await signUp({ ...form, email: form.email.trim(), name: form.name.trim() });
-      toast.success("Account created");
-      void nav({ to: "/dashboard" });
+      const { code, ...account } = form;
+      await signUp({
+        ...account,
+        email: form.email.trim(),
+        name: form.name.trim(),
+        ...(form.role === "instructor"
+          ? { instructor_code: code.trim() }
+          : { classroom_code: code.trim() }),
+      });
+      if (form.role === "student") {
+        toast.success("Enrollment requested. Your instructor can now approve it.");
+        void nav({ to: "/dashboard", search: { view: "classrooms" } });
+      } else {
+        toast.success("Account created");
+        void nav({ to: "/dashboard" });
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create the account");
     } finally {
@@ -94,7 +108,11 @@ function Register() {
               <button
                 key={role}
                 type="button"
-                onClick={() => set("role", role)}
+                onClick={() =>
+                  setForm((current) =>
+                    current.role === role ? current : { ...current, role, code: "" },
+                  )
+                }
                 aria-pressed={form.role === role}
                 className={`min-h-10 rounded-lg border px-3 py-2 text-sm font-semibold capitalize transition-colors ${
                   form.role === role
@@ -107,6 +125,28 @@ function Register() {
             ))}
           </div>
         </fieldset>
+        <div className="space-y-2">
+          <Label htmlFor="registration-code">
+            {form.role === "instructor"
+              ? "Instructor authorization code"
+              : "Classroom enrollment code"}
+          </Label>
+          <Input
+            id="registration-code"
+            required
+            value={form.code}
+            onChange={(event) => set("code", event.target.value)}
+            maxLength={form.role === "instructor" ? 128 : 24}
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+          />
+          <p className="text-xs text-muted-foreground">
+            {form.role === "instructor"
+              ? "Ask a Klaslane administrator for a code issued to your email address."
+              : "Ask your instructor for the classroom code. They’ll review your enrollment request."}
+          </p>
+        </div>
         {error && (
           <p
             role="alert"

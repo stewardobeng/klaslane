@@ -3,11 +3,14 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowUpRightIcon } from "@phosphor-icons/react/ssr";
 import { Logo } from "@/components/app/AppShell";
 import { Button } from "@/components/ui/button";
+import { publicEntryHeaders, redirectSignedIn } from "@/lib/public-entry";
 
 export const Route = createFileRoute("/")({
+  beforeLoad: redirectSignedIn,
+  headers: () => publicEntryHeaders,
   head: () => ({
     meta: [
-      { title: "Chalkline — Online classrooms for live teaching" },
+      { title: "Klaslane — Online classrooms for live teaching" },
       {
         name: "description",
         content:
@@ -56,7 +59,7 @@ function Landing() {
             <div className="mt-[clamp(0.875rem,3.5dvh,2rem)] flex flex-wrap items-center gap-2 md:gap-3">
               <Button asChild size="lg" className="h-10 px-3 lg:h-12 lg:px-5">
                 <Link to="/register">
-                  Create a classroom{" "}
+                  Create Account{" "}
                   <ArrowUpRightIcon
                     className="hidden min-[360px]:block sm:hidden md:block"
                     weight="bold"
@@ -100,7 +103,7 @@ function Landing() {
               Join a meeting
             </Link>
             <Link to="/register" className="underline-offset-4 hover:underline">
-              Create a classroom
+              Create Account
             </Link>
             <Link to="/login" className="underline-offset-4 hover:underline">
               Sign in

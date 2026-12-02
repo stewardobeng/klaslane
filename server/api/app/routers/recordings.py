@@ -1,6 +1,7 @@
 """Session recording via LiveKit Egress: start, stop, list, download and delete."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -9,20 +10,22 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated
+from weakref import WeakValueDictionary
 
 from livekit import api
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from .. import livekit_svc
 from ..config import settings
 from ..deps import AdminUser, CurrentUser, DbSession, _user_from_token, audit, can_manage, get_class_for_read, get_managed_class
-from ..livekit_connection import LOCAL_ID, class_connection, delete_recording_object, recording_download_url
+from ..livekit_connection import LOCAL_ID, class_connection, delete_recording_object, recording_download_url, _recording_storage_client
 from ..models import (
+    CallHealthEvent,
     Class,
     ClassParticipant,
     FirefliesJob,
@@ -33,13 +36,43 @@ from ..models import (
     User,
     utcnow,
 )
+from ..recording_publication import _delete_part_files, queue_publication
 from ..schemas import AdminRecordingOut, RecordingOut
-from ..tokens import resolve_participant
+from ..tokens import ParticipantContext, resolve_participant
 from ..ws import hub
 
 router = APIRouter(tags=["recordings"])
 logger = logging.getLogger(__name__)
 deletable_statuses = (RecordingStatus.completed, RecordingStatus.failed)
+_recording_locks: WeakValueDictionary[uuid.UUID, asyncio.Lock] = WeakValueDictionary()
+
+
+def _recording_lock(class_id: uuid.UUID) -> asyncio.Lock:
+    return _recording_locks.setdefault(class_id, asyncio.Lock())
+
+
+def _current_recording(db: Session, class_id: uuid.UUID) -> Recording | None:
+    return db.scalar(
+        select(Recording)
+        .where(
+            Recording.class_id == class_id,
+            or_(
+                Recording.status.in_((RecordingStatus.starting, RecordingStatus.active)),
+                Recording.paused_at.is_not(None),
+            ),
+        )
+        .order_by(Recording.started_at.desc())
+        .limit(1)
+    )
+
+
+@router.get("/classes/{class_id}/recordings/current", response_model=RecordingOut | None)
+def current_recording(class_id: uuid.UUID, ctx: ParticipantContext, db: DbSession):
+    participant, klass = ctx
+    if participant.status != ParticipantStatus.admitted or klass.status == ClassStatus.ended:
+        return None
+    return _current_recording(db, class_id)
+
 
 
 class MediasoupArchiveIn(BaseModel):
@@ -100,6 +133,7 @@ def register_mediasoup_archive(
 def list_admin_recordings(user: AdminUser, db: DbSession):
     rows = db.execute(
         select(Recording, Class.title).join(Class, Recording.class_id == Class.id)
+        .where(Recording.capture_group.is_(None))
         .order_by(Recording.started_at.desc(), Recording.id)
     )
     return [
@@ -130,19 +164,27 @@ def _delete_local_recording(rec: Recording) -> None:
         manifest.unlink(missing_ok=True)
 
 
-def delete_recording(db: Session, recording_id: uuid.UUID, user: User) -> bool:
-    rec = db.scalar(select(Recording).where(Recording.id == recording_id).with_for_update())
-    if rec is None:
-        return False
-    klass = get_managed_class(db, rec.class_id, user)
-    if rec.status not in deletable_statuses:
+def ensure_recording_deletable(db: Session, rec: Recording) -> None:
+    if rec.paused_at or rec.status not in deletable_statuses:
         raise HTTPException(status_code=409, detail="Wait for the recording to finish before deleting it")
-    job = db.get(FirefliesJob, recording_id)
+    job = db.get(FirefliesJob, rec.id)
     if job and job.state in ("queued", "uploading", "confirming", "processing"):
         raise HTTPException(status_code=409, detail="Wait for transcription before deleting this recording")
+
+
+def delete_recording(db: Session, recording_id: uuid.UUID, user: User, *, commit: bool = True) -> bool:
+    rec = db.scalar(select(Recording).where(Recording.id == recording_id).with_for_update())
+    if rec is None or rec.capture_group:
+        return False
+    klass = get_managed_class(db, rec.class_id, user)
+    ensure_recording_deletable(db, rec)
     try:
+        storage = class_connection(klass).storage if rec.object_key else None
+        client = _recording_storage_client(storage) if storage else None
+        for part in db.scalars(select(Recording).where(Recording.capture_group == rec.id)).all():
+            _delete_part_files(part, Path(settings.recordings_dir), storage, client)
+            db.delete(part)
         if rec.object_key:
-            storage = class_connection(klass).storage
             if not storage:
                 raise RuntimeError("Recording storage is unavailable")
             delete_recording_object(storage, rec.object_key)
@@ -154,7 +196,8 @@ def delete_recording(db: Session, recording_id: uuid.UUID, user: User) -> bool:
 
     audit(db, "recording.deleted", actor_id=user.id, class_id=klass.id, recording_id=str(rec.id))
     db.delete(rec)
-    db.commit()
+    if commit:
+        db.commit()
     return True
 
 
@@ -167,7 +210,7 @@ def remove_recording(recording_id: uuid.UUID, user: CurrentUser, db: DbSession):
 
 @router.delete("/admin/recordings")
 def remove_all_recordings(user: AdminUser, db: DbSession):
-    rows = db.execute(select(Recording.id, Recording.status)).all()
+    rows = db.execute(select(Recording.id, Recording.status).where(Recording.capture_group.is_(None))).all()
     deleted = failed = skipped = 0
     for recording_id, status in rows:
         if status not in deletable_statuses:
@@ -193,14 +236,31 @@ def remove_all_recordings(user: AdminUser, db: DbSession):
 def list_recordings(class_id: uuid.UUID, user: CurrentUser, db: DbSession):
     klass = get_class_for_read(db, class_id, user)
     rows = db.scalars(
-        select(Recording).where(Recording.class_id == klass.id).order_by(Recording.started_at.desc())
+        select(Recording).where(Recording.class_id == klass.id, Recording.capture_group.is_(None)).order_by(Recording.started_at.desc())
     ).all()
     return [RecordingOut.model_validate(r) for r in rows]
 
 
 @router.post("/classes/{class_id}/recordings/start", response_model=RecordingOut)
 async def start_recording(class_id: uuid.UUID, user: CurrentUser, db: DbSession):
-    klass = get_managed_class(db, class_id, user)
+    async with _recording_lock(class_id):
+        klass = get_managed_class(db, class_id, user)
+        if _current_recording(db, class_id):
+            raise HTTPException(409, "A recording is already in progress")
+        return await _start_recording(klass, user, db)
+
+
+@router.post("/classes/{class_id}/recordings/resume", response_model=RecordingOut)
+async def resume_recording(class_id: uuid.UUID, user: CurrentUser, db: DbSession):
+    async with _recording_lock(class_id):
+        klass = get_managed_class(db, class_id, user)
+        paused = _current_recording(db, class_id)
+        if not paused or not paused.paused_at:
+            raise HTTPException(409, "There is no paused recording to resume")
+        return await _start_recording(klass, user, db, paused)
+
+
+async def _start_recording(klass: Class, user: User, db: Session, paused: Recording | None = None):
     if klass.mediasoup_enabled:
         raise HTTPException(status_code=409, detail="Start recording from the mediasoup room")
     if klass.status == ClassStatus.ended:
@@ -209,16 +269,13 @@ async def start_recording(class_id: uuid.UUID, user: CurrentUser, db: DbSession)
     remote = klass.livekit_provider_id not in (None, LOCAL_ID)
     if remote and not connection.storage:
         raise HTTPException(status_code=409, detail="An administrator must configure recording storage for this media provider")
-    active = db.scalar(
-        select(Recording).where(
-            Recording.class_id == klass.id,
-            Recording.status.in_([RecordingStatus.starting, RecordingStatus.active]),
-        )
+    rec = Recording(
+        id=uuid.uuid4(), class_id=klass.id, status=RecordingStatus.starting, started_by=user.id,
+        capture_group=paused.capture_group if paused and paused.capture_group else uuid.uuid4(),
     )
-    if active:
-        raise HTTPException(status_code=409, detail="A recording is already in progress")
-
-    rec = Recording(id=uuid.uuid4(), class_id=klass.id, status=RecordingStatus.starting, started_by=user.id)
+    if paused and paused.paused_at:
+        rec.elapsed_before_sec = paused.elapsed_before_sec + max(0, int((paused.paused_at - paused.started_at).total_seconds()))
+        rec.continuation_of = paused.continuation_of or paused.id
     if remote:
         rec.object_key = f"chalkline/recordings/{klass.id}/{rec.id}.mp4"
     db.add(rec)
@@ -231,16 +288,27 @@ async def start_recording(class_id: uuid.UUID, user: CurrentUser, db: DbSession)
         db.commit()
         raise HTTPException(status_code=409, detail="Nobody is in the room yet, start recording once class begins")
     try:
-        egress = await livekit_svc.start_recording(room, str(klass.id), connection, object_key=rec.object_key)
-    except Exception:
+        egress = await livekit_svc.start_recording(
+            room, str(klass.id), connection, object_key=rec.object_key, part_id=str(rec.id),
+        )
+    except Exception as exc:
         rec.status = RecordingStatus.failed
         rec.error = "The media provider could not start the recording."
+        db.add(CallHealthEvent(class_id=klass.id, event="recording_start_failed"))
         db.commit()
+        if isinstance(exc, api.TwirpError) and (
+            exc.code in ("unavailable", "resource_exhausted", "deadline_exceeded")
+            or "no response from servers" in str(exc).lower()
+        ):
+            raise HTTPException(503, "Recording workers are busy or unavailable. Try again shortly.") from None
         raise HTTPException(status_code=502, detail=rec.error) from None
 
     rec.egress_id = egress.egress_id
+    if paused:
+        paused.paused_at = None
     if egress.status == api.EgressStatus.EGRESS_ACTIVE:
         rec.status = RecordingStatus.active
+        rec.started_at = utcnow()
         klass.recording_enabled = True
     audit(db, "recording.started", actor_id=user.id, class_id=klass.id, egress_id=egress.egress_id)
     db.commit()
@@ -253,31 +321,53 @@ async def start_recording(class_id: uuid.UUID, user: CurrentUser, db: DbSession)
 
 @router.post("/classes/{class_id}/recordings/stop", response_model=RecordingOut)
 async def stop_recording(class_id: uuid.UUID, user: CurrentUser, db: DbSession):
+    async with _recording_lock(class_id):
+        return await _end_part(class_id, user, db, pause=False)
+
+
+@router.post("/classes/{class_id}/recordings/pause", response_model=RecordingOut)
+async def pause_recording(class_id: uuid.UUID, user: CurrentUser, db: DbSession):
+    async with _recording_lock(class_id):
+        return await _end_part(class_id, user, db, pause=True)
+
+
+async def _end_part(class_id: uuid.UUID, user: User, db: Session, *, pause: bool):
     klass = get_managed_class(db, class_id, user)
-    rec = db.scalar(
-        select(Recording)
-        .where(
-            Recording.class_id == klass.id,
-            Recording.status.in_([RecordingStatus.starting, RecordingStatus.active]),
-        )
-        .order_by(Recording.started_at.desc())
-    )
+    rec = _current_recording(db, class_id)
     if not rec:
-        raise HTTPException(status_code=404, detail="No recording is in progress")
-    if rec.egress_id:
-        try:
-            await livekit_svc.stop_recording(rec.egress_id, class_connection(klass))
-        except Exception:
-            raise HTTPException(status_code=502, detail="The media provider could not stop the recording") from None
-        db.refresh(rec)
-        if rec.status in (RecordingStatus.completed, RecordingStatus.failed):
-            return RecordingOut.model_validate(rec)
-    rec.status = RecordingStatus.processing
+        raise HTTPException(404, "No recording is in progress")
+    if pause and (rec.paused_at or rec.status != RecordingStatus.active):
+        raise HTTPException(409, "Only an active recording can be paused")
+    if rec.paused_at:
+        rec.paused_at = None
+    else:
+        if pause:
+            rec.paused_at = utcnow()
+            db.commit()
+        if rec.egress_id:
+            try:
+                await livekit_svc.stop_recording(rec.egress_id, class_connection(klass))
+            except Exception:
+                db.refresh(rec)
+                if rec.status not in deletable_statuses:
+                    if pause:
+                        rec.paused_at = None
+                        db.commit()
+                    raise HTTPException(502, "The media provider could not stop the recording") from None
+            db.refresh(rec)
+        if rec.status not in deletable_statuses:
+            rec.status = RecordingStatus.processing
+    if not pause:
+        queue_publication(db, rec)
     klass.recording_enabled = False
-    audit(db, "recording.stopped", actor_id=user.id, class_id=klass.id, egress_id=rec.egress_id)
+    event = "paused" if pause else "stopped"
+    audit(db, f"recording.{event}", actor_id=user.id, class_id=class_id, egress_id=rec.egress_id)
     db.commit()
     out = RecordingOut.model_validate(rec)
-    await hub.broadcast(str(klass.id), {"type": "recording", "event": "stopped", "recording": out.model_dump(mode="json")})
+    await hub.broadcast(str(class_id), {
+        "type": "recording", "event": event, "recording_id": str(rec.id),
+        "recording": out.model_dump(mode="json"),
+    })
     return out
 
 
@@ -296,7 +386,7 @@ def download_recording(
     participant token.
     """
     rec = db.get(Recording, recording_id)
-    if not rec:
+    if not rec or rec.capture_group:
         raise HTTPException(status_code=404, detail="Recording not found")
 
     klass = db.get(Class, rec.class_id)

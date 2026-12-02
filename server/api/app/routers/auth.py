@@ -5,14 +5,18 @@ import secrets
 from datetime import timedelta
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 
 from .. import whatsapp_factor
 from ..config import settings
-from ..deps import CurrentUser, DbSession, audit
-from ..models import LoginChallenge, RefreshToken, User, UserRole, utcnow
-from ..schemas import AuthOut, LoginChallengeIn, LoginChallengeOut, LoginCodeIn, LoginIn, RegisterIn, UserOut, WhatsappSentOut
+from ..deps import CurrentUser, DbSession, OptionalUser, audit
+from ..models import InstructorAuthorization, LoginChallenge, PasswordReset, RefreshToken, SmtpSettings, User, UserRole, WhatsAppCode, utcnow
+from ..email_delivery import enqueue
+from ..student_enrollment import ENROLLMENT_REQUIRED, enrollment_blocked, enrollment_classroom, request_enrollment
+from ..schemas import ForgotPasswordIn, ResetPasswordIn, AuthOut, LoginChallengeIn, LoginChallengeOut, LoginCodeIn, LoginIn, RegisterIn, UserOut, WhatsappSentOut
 from ..security import (
+    SlidingWindowLimiter,
     client_ip,
     constant_time_eq,
     create_access_token,
@@ -28,6 +32,7 @@ from ..security import (
 from ..two_factor import consume_factor
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+reset_limiter = SlidingWindowLimiter(limit=12, window_seconds=600)
 
 
 def _set_auth_cookies(response: Response, access: str, refresh: str, csrf: str) -> None:
@@ -66,6 +71,24 @@ def _start_session(db: DbSession, response: Response, user: User) -> AuthOut:
     return _session_auth(response, user, session, raw, csrf_token())
 
 
+def _create_login_challenge(db: DbSession, user: User) -> LoginChallengeOut:
+    now = utcnow()
+    challenge = secrets.token_urlsafe(32)
+    db.execute(delete(LoginChallenge).where(LoginChallenge.expires_at <= now))
+    db.add(LoginChallenge(
+        user_id=user.id, token_hash=hash_refresh(challenge), expires_at=now + timedelta(minutes=5),
+    ))
+    db.commit()
+    methods = []
+    if user.authenticator_enabled:
+        methods.append("authenticator")
+    if user.whatsapp_phone:
+        methods.append("whatsapp")
+    if user.recovery_hashes:
+        methods.append("recovery")
+    return LoginChallengeOut(challenge=challenge, methods=methods, whatsapp_phone_hint=user.whatsapp_phone_hint)
+
+
 @router.post("/register", response_model=AuthOut, status_code=status.HTTP_201_CREATED)
 def register(payload: RegisterIn, request: Request, response: Response, db: DbSession) -> AuthOut:
     register_limiter.check(f"register:{client_ip(request)}")
@@ -73,14 +96,32 @@ def register(payload: RegisterIn, request: Request, response: Response, db: DbSe
     if existing:
         raise HTTPException(status_code=409, detail="An account with that email already exists")
     role = UserRole.instructor if payload.role == "instructor" else UserRole.student
+    classroom = None
+    if role == UserRole.instructor:
+        authorization = db.get(InstructorAuthorization, payload.email.lower(), with_for_update=True)
+        code = payload.instructor_code.get_secret_value().strip() if payload.instructor_code else ""
+        if not authorization or authorization.used_at or authorization.expires_at <= utcnow() or not constant_time_eq(
+            authorization.token_hash, hash_refresh(code),
+        ):
+            raise HTTPException(403, "Enter a valid instructor authorization code for this email.")
+        authorization.used_at = utcnow()
+    else:
+        classroom = enrollment_classroom(db, payload.classroom_code)
     user = User(
         email=payload.email.lower(),
         name=payload.name.strip(),
         role=role,
         password_hash=hash_password(payload.password),
+        classroom_enrollment_deadline=utcnow() + timedelta(days=30) if classroom else None,
     )
     db.add(user)
-    db.flush()
+    try:
+        db.flush()
+        if classroom:
+            request_enrollment(db, user, classroom, allow_school_request=True)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "An account with that email already exists") from None
 
     audit(db, "user.register", actor_id=user.id, email=user.email, role=user.role.value)
     return _start_session(db, response, user)
@@ -96,24 +137,15 @@ def login(payload: LoginIn, request: Request, response: Response, db: DbSession)
         raise HTTPException(status_code=401, detail="Incorrect email or password")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account disabled")
+    if enrollment_blocked(db, user):
+        if payload.classroom_code:
+            classroom = enrollment_classroom(db, payload.classroom_code)
+            request_enrollment(db, user, classroom)
+            db.commit()
+            raise HTTPException(403, "Classroom approval required. Your instructor can review your enrollment request.")
+        raise HTTPException(403, ENROLLMENT_REQUIRED)
     if user.two_factor_enabled:
-        now = utcnow()
-        challenge = secrets.token_urlsafe(32)
-        db.execute(delete(LoginChallenge).where(LoginChallenge.expires_at <= now))
-        db.add(LoginChallenge(
-            user_id=user.id, token_hash=hash_refresh(challenge), expires_at=now + timedelta(minutes=5),
-        ))
-        db.commit()
-        methods = []
-        if user.authenticator_enabled:
-            methods.append("authenticator")
-        if user.whatsapp_phone:
-            methods.append("whatsapp")
-        if user.recovery_hashes:
-            methods.append("recovery")
-        return LoginChallengeOut(
-            challenge=challenge, methods=methods, whatsapp_phone_hint=user.whatsapp_phone_hint,
-        )
+        return _create_login_challenge(db, user)
 
     audit(db, "user.login", actor_id=user.id, email=user.email, role=user.role.value)
     return _start_session(db, response, user)
@@ -128,6 +160,8 @@ def _login_factor_context(db: DbSession, raw: str) -> tuple[User, LoginChallenge
     challenge = db.get(LoginChallenge, token_hash, with_for_update=True, populate_existing=True)
     if not user or not user.is_active or not user.two_factor_enabled or not challenge or challenge.expires_at <= utcnow():
         raise HTTPException(status_code=410, detail="This sign-in request expired. Enter your password again.")
+    if enrollment_blocked(db, user):
+        raise HTTPException(403, ENROLLMENT_REQUIRED)
     return user, challenge
 
 
@@ -172,26 +206,89 @@ def verify_login(payload: LoginCodeIn, request: Request, response: Response, db:
     return _start_session(db, response, user)
 
 
+def _refresh_session(db: DbSession, raw: str, *, lock: bool = False) -> tuple[RefreshToken, User]:
+    query = select(RefreshToken).where(RefreshToken.token_hash == hash_refresh(raw))
+    session = db.scalar(query.with_for_update() if lock else query)
+    if not session or session.revoked or session.expires_at <= utcnow():
+        raise HTTPException(status_code=401, detail="Browser session ended")
+    user = db.get(User, session.user_id)
+    if not user or not user.is_active:
+        raise HTTPException(status_code=401, detail="User unavailable")
+
+    if enrollment_blocked(db, user):
+        raise HTTPException(401, ENROLLMENT_REQUIRED)
+    return session, user
+
+
+@router.head("/browser-session", status_code=204)
+def browser_session(request: Request, user: OptionalUser, db: DbSession):
+    if not user:
+        raw = request.cookies.get("gr_rt")
+        if not raw or not request.cookies.get("gr_csrf"):
+            raise HTTPException(status_code=401, detail="No browser session")
+        _refresh_session(db, raw)
+    return Response(status_code=204)
+
+
 @router.post("/refresh", response_model=AuthOut)
 def refresh(request: Request, response: Response, db: DbSession) -> AuthOut:
     raw = request.cookies.get("gr_rt")
     if not raw:
         raise HTTPException(status_code=401, detail="No browser session")
     csrf = _session_csrf(request)
-    session = db.scalar(
-        select(RefreshToken).where(RefreshToken.token_hash == hash_refresh(raw)).with_for_update()
-    )
-    now = utcnow()
-    if not session or session.revoked or session.expires_at <= now:
-        raise HTTPException(status_code=401, detail="Browser session ended")
-    user = db.get(User, session.user_id)
-    if not user or not user.is_active:
-        raise HTTPException(status_code=401, detail="User unavailable")
+    session, user = _refresh_session(db, raw, lock=True)
 
     # A stable browser session lets multiple tabs renew access without invalidating each other.
-    session.expires_at = now + timedelta(days=settings.refresh_token_days)
+    session.expires_at = utcnow() + timedelta(days=settings.refresh_token_days)
     db.commit()
     return _session_auth(response, user, session, raw, csrf)
+
+
+@router.post("/forgot-password", status_code=204)
+def forgot_password(payload: ForgotPasswordIn, request: Request, db: DbSession):
+    email = payload.email.lower()
+    reset_limiter.check(f"forgot-ip:{client_ip(request)}")
+    reset_limiter.check(f"forgot-email:{email}", limit=3)
+    user = db.scalar(select(User).where(User.email == email).with_for_update())
+    if user and user.is_active and db.get(SmtpSettings, 1):
+        now = utcnow()
+        existing = db.get(PasswordReset, user.id)
+        if existing and existing.expires_at > now + timedelta(minutes=29):
+            return Response(status_code=204)
+        raw = secrets.token_urlsafe(32)
+        expires = now + timedelta(minutes=30)
+        if existing:
+            existing.token_hash = hash_refresh(raw)
+            existing.expires_at = expires
+        else:
+            db.add(PasswordReset(user_id=user.id, token_hash=hash_refresh(raw), expires_at=expires))
+        url = f"{settings.public_origin.rstrip('/')}/reset-password#token={raw}"
+        enqueue(db, f"reset:{hash_refresh(raw)}", user.email, "Reset your Chalkline password",
+                f"Reset your password using this link. It expires in 30 minutes.\n\n{url}\n\nIf you did not request a reset, you can ignore this email.",
+                expires)
+        db.commit()
+    return Response(status_code=204)
+
+
+@router.post("/reset-password", status_code=204)
+def reset_password(payload: ResetPasswordIn, request: Request, response: Response, db: DbSession):
+    reset_limiter.check(f"reset-ip:{client_ip(request)}")
+    digest = hash_refresh(payload.token.get_secret_value())
+    user_id = db.scalar(select(PasswordReset.user_id).where(PasswordReset.token_hash == digest))
+    user = db.get(User, user_id, with_for_update=True) if user_id else None
+    reset = db.get(PasswordReset, user_id, populate_existing=True) if user else None
+    if not reset or not user.is_active or reset.token_hash != digest or reset.expires_at <= utcnow():
+        raise HTTPException(400, "This password reset link is invalid or has expired.")
+    user.password_hash = hash_password(payload.password.get_secret_value())
+    db.delete(reset)
+    db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True))
+    db.execute(delete(LoginChallenge).where(LoginChallenge.user_id == user.id))
+    db.execute(delete(WhatsAppCode).where(WhatsAppCode.user_id == user.id))
+    audit(db, "user.password_reset", actor_id=user.id)
+    db.commit()
+    _clear_auth_cookies(response)
+    response.status_code = 204
+    return response
 
 
 @router.post("/logout", status_code=204)

@@ -14,7 +14,7 @@ import { api, type User } from "@/lib/api";
 import { updateSignedInProfile, useSession } from "@/lib/session";
 
 export const Route = createFileRoute("/profile")({
-  head: () => ({ meta: [{ title: "Profile — Chalkline" }] }),
+  head: () => ({ meta: [{ title: "Profile — Klaslane" }] }),
   component: () => (
     <RequireUser>
       <AppShell active="profile">

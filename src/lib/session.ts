@@ -87,9 +87,13 @@ export function watchBrowserSession(onSignOut: () => void) {
   };
 }
 
-export async function signIn(email: string, password: string) {
+export async function signIn(email: string, password: string, classroomCode?: string) {
   set({ error: null });
-  const result = await api.login({ email, password });
+  const result = await api.login({
+    email,
+    password,
+    ...(classroomCode ? { classroom_code: classroomCode } : {}),
+  });
   if ("user" in result) completeSignIn(result.user);
   return result;
 }
@@ -120,6 +124,8 @@ export async function signUp(input: {
   email: string;
   password: string;
   role: "student" | "instructor";
+  classroom_code?: string;
+  instructor_code?: string;
 }) {
   set({ error: null });
   const { user } = await api.register(input);

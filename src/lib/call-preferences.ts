@@ -4,11 +4,19 @@ type CallPreferences = {
   displayName?: string;
   cameraId?: string;
   microphoneId?: string;
+  microphoneMode?: string;
   speakerId?: string;
   screenShareMode?: string;
 };
 
-const fields = ["displayName", "cameraId", "microphoneId", "speakerId", "screenShareMode"] as const;
+const fields = [
+  "displayName",
+  "cameraId",
+  "microphoneId",
+  "microphoneMode",
+  "speakerId",
+  "screenShareMode",
+] as const;
 
 function preferenceKey(owner: string | null, field: (typeof fields)[number]) {
   return `gradroom.call-preferences.${owner ?? "guest"}.${field}`;

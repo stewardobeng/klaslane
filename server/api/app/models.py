@@ -93,6 +93,8 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
+    classroom_enrollment_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
     hosted_classes: Mapped[list["Class"]] = relationship(back_populates="host")
 
     @property
@@ -116,14 +118,83 @@ class User(Base):
         return "•••• " + self.whatsapp_phone[-4:]
 
 
+class InstructorAuthorization(Base):
+    __tablename__ = "instructor_authorizations"
+
+    email: Mapped[str] = mapped_column(String(320), primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PasswordReset(Base):
+    __tablename__ = "password_resets"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class SmtpSettings(Base):
+    __tablename__ = "smtp_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    host: Mapped[str] = mapped_column(String(253), nullable=False)
+    port: Mapped[int] = mapped_column(Integer, nullable=False)
+    security: Mapped[str] = mapped_column(String(10), nullable=False)
+    username: Mapped[str] = mapped_column(String(320), nullable=False)
+    password_ciphertext: Mapped[str | None] = mapped_column(Text)
+    from_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    from_name: Mapped[str] = mapped_column(String(120), nullable=False)
+
+
+class OutgoingEmail(Base):
+    __tablename__ = "outgoing_emails"
+
+    id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    recipient: Mapped[str] = mapped_column(String(320), nullable=False)
+    subject: Mapped[str] = mapped_column(String(200), nullable=False)
+    body_ciphertext: Mapped[str] = mapped_column(Text, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    next_attempt: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class School(Base):
+    __tablename__ = "schools"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    name: Mapped[str] = mapped_column(String(160))
+    slug: Mapped[str] = mapped_column(String(63), unique=True)
+    recording_retention_days: Mapped[int | None] = mapped_column(Integer)
+    sso_provider: Mapped[str | None] = mapped_column(String(10))
+    sso_directory: Mapped[str | None] = mapped_column(String(253))
+    sso_client_id: Mapped[str | None] = mapped_column(String(260))
+    sso_secret: Mapped[str | None] = mapped_column(Text)
+
+
+class SchoolMember(Base):
+    __tablename__ = "school_members"
+
+    school_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("schools.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    role: Mapped[str] = mapped_column(String(10), default="member")
+    sso_subject: Mapped[str | None] = mapped_column(String(340))
+
+    __table_args__ = (UniqueConstraint("school_id", "sso_subject", name="uq_school_sso_subject"),)
+
+
 class Classroom(Base):
     __tablename__ = "classrooms"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
     host_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    school_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("schools.id"), index=True)
     title: Mapped[str] = mapped_column(String(200))
     subject: Mapped[str] = mapped_column(String(120), default="General")
     description: Mapped[str] = mapped_column(Text, default="")
+    attendance_rules: Mapped[dict | None] = mapped_column(JSONB)
     enrollment_code: Mapped[str] = mapped_column(String(24), unique=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -181,6 +252,8 @@ class Class(Base):
     join_code: Mapped[str] = mapped_column(String(24), unique=True, nullable=False, index=True)
     status: Mapped[ClassStatus] = mapped_column(Enum(ClassStatus, name="class_status"), default=ClassStatus.scheduled, nullable=False, index=True)
     waiting_room: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    mic_locked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    camera_locked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     room_locked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     recording_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -195,6 +268,21 @@ class Class(Base):
     __table_args__ = (Index("ix_classes_host_start", "host_id", "start_at"),)
 
 
+class ClassBoard(Base):
+    __tablename__ = "class_boards"
+
+    class_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("classes.id", ondelete="CASCADE"), primary_key=True)
+    scene: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class PrivateNote(Base):
+    __tablename__ = "private_notes"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    scope_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class ClassParticipant(Base):
     __tablename__ = "class_participants"
 
@@ -204,6 +292,8 @@ class ClassParticipant(Base):
     display_name: Mapped[str] = mapped_column(String(120), nullable=False)
     role: Mapped[ParticipantRole] = mapped_column(Enum(ParticipantRole, name="participant_role"), default=ParticipantRole.student, nullable=False)
     status: Mapped[ParticipantStatus] = mapped_column(Enum(ParticipantStatus, name="participant_status"), default=ParticipantStatus.waiting, nullable=False, index=True)
+    mic_locked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    camera_locked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     can_draw: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     screen_share_status: Mapped[str] = mapped_column(String(12), default="idle", nullable=False)
     screen_share_track_sid: Mapped[str | None] = mapped_column(String(80), nullable=True)
@@ -316,12 +406,26 @@ class Recording(Base):
     object_key: Mapped[str | None] = mapped_column(String(500))
     status: Mapped[RecordingStatus] = mapped_column(Enum(RecordingStatus, name="recording_status"), default=RecordingStatus.starting, nullable=False)
     file_name: Mapped[str | None] = mapped_column(String(255))
-    size_bytes: Mapped[int | None] = mapped_column(Integer)
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger)
     duration_sec: Mapped[int | None] = mapped_column(Integer)
     started_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    elapsed_before_sec: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    capture_group: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
+    continuation_of: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error: Mapped[str | None] = mapped_column(Text)
+
+
+class CallHealthEvent(Base):
+    __tablename__ = "call_health_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    class_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("classes.id", ondelete="CASCADE"))
+    event: Mapped[str] = mapped_column(String(32))
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
 class AuditEvent(Base):

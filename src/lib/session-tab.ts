@@ -2,9 +2,9 @@ import { saveRoomSession, type RoomSession } from "@/lib/session";
 
 export function openSessionTab() {
   const tab = window.open("about:blank", "_blank");
-  if (!tab) throw new Error("Allow pop-ups for Chalkline, then try again.");
+  if (!tab) throw new Error("Allow pop-ups for Klaslane, then try again.");
   tab.opener = null;
-  tab.document.title = "Opening lobby — Chalkline";
+  tab.document.title = "Opening lobby — Klaslane";
   tab.document.body.textContent = "Opening lobby…";
   return tab;
 }

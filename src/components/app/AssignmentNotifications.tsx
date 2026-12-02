@@ -49,6 +49,7 @@ export function AssignmentNotifications({ userId }: { userId: string }) {
               <Link
                 to="/classrooms/$id"
                 params={{ id: item.classroom_id }}
+                search={{ section: "assignments" }}
                 hash={`assignment-${item.assignment_id}`}
                 className={`block px-1 py-2 text-sm hover:bg-muted ${item.read ? "" : "font-semibold"}`}
                 onClick={() => {

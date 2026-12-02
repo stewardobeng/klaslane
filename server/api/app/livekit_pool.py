@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from dataclasses import dataclass
 from datetime import timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.orm import Session
 
 from . import livekit_svc
 from .livekit_connection import LOCAL_ID, connection_for
-from .models import Class, ClassStatus, LiveKitProvider, utcnow
+from .models import CallHealthEvent, Class, ClassStatus, LiveKitProvider, utcnow
 
 
 @dataclass
@@ -52,6 +53,34 @@ async def inspect_pool(db: Session, *, enabled_only: bool = False) -> list[Usage
     return await asyncio.gather(*(inspect(provider) for provider in providers))
 
 
+async def reclaim_ended_rooms(db: Session, usage: list[Usage]) -> bool:
+    reclaimed = False
+    cutoff = utcnow() - timedelta(minutes=10)
+    for entry in usage:
+        candidates = {}
+        for room in entry.rooms or []:
+            name = room["name"]
+            if not name.startswith("class-") or room["active_recording"]:
+                continue
+            try:
+                class_id = uuid.UUID(name.removeprefix("class-"))
+            except ValueError:
+                continue
+            candidates[class_id] = name
+        if not candidates:
+            continue
+        provider_guard = Class.livekit_provider_id == entry.provider.id
+        if entry.provider.id == LOCAL_ID:
+            provider_guard = or_(provider_guard, Class.livekit_provider_id.is_(None))
+        ended = db.scalars(select(Class.id).where(
+            Class.id.in_(candidates), Class.status == ClassStatus.ended, Class.ended_at < cutoff, provider_guard,
+        )).all()
+        for class_id in ended:
+            await livekit_svc.delete_room(candidates[class_id], connection_for(entry.provider))
+            reclaimed = True
+    return reclaimed
+
+
 async def assign_room(db: Session, klass: Class) -> None:
     if klass.livekit_provider_id or klass.status == ClassStatus.live:
         return
@@ -75,6 +104,9 @@ async def assign_room(db: Session, klass: Class) -> None:
         raise HTTPException(status_code=409, detail="This session has ended")
 
     usage = await inspect_pool(db, enabled_only=True)
+    if not any(entry.rooms is not None and entry.reserved + entry.provider.room_limit <= entry.provider.capacity
+               for entry in usage) and await reclaim_ended_rooms(db, usage):
+        usage = await inspect_pool(db, enabled_only=True)
     candidates = sorted(
         (entry for entry in usage if entry.rooms is not None
          and entry.reserved + entry.provider.room_limit <= entry.provider.capacity),
@@ -98,5 +130,6 @@ async def assign_room(db: Session, klass: Class) -> None:
         db.commit()
         return
 
-    db.rollback()
+    db.add(CallHealthEvent(class_id=klass.id, event="capacity_rejected"))
+    db.commit()
     raise HTTPException(status_code=503, detail="All media servers are full or unavailable. Try again shortly.")

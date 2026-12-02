@@ -8,7 +8,7 @@ interface InstallPromptEvent extends Event {
 }
 
 const entryPaths = new Set(["/", "/login", "/register", "/dashboard", "/profile"]);
-const dismissalKey = "chalkline.install-dismissed";
+const dismissalKey = "klaslane.install-dismissed";
 
 function getInstallInstructions() {
   const { userAgent, maxTouchPoints } = navigator;
@@ -17,12 +17,12 @@ function getInstallInstructions() {
     return "In Safari, tap Share, then Add to Home Screen. If shown, turn on Open as Web App and tap Add.";
   }
   if (/Android/.test(userAgent)) {
-    return "Open the browser menu and choose Install app or Add to Home screen. If you opened Chalkline inside another app, try opening it in Chrome.";
+    return "Open the browser menu and choose Install app or Add to Home screen. If you opened Klaslane inside another app, try opening it in Chrome.";
   }
   if (/Macintosh.*Version\/.*Safari/.test(userAgent)) {
-    return "In Safari, choose File → Add to Dock. You can also open Chalkline in Chrome or Edge and use its install option.";
+    return "In Safari, choose File → Add to Dock. You can also open Klaslane in Chrome or Edge and use its install option.";
   }
-  return "Look for Install in the address bar or browser menu. If it’s unavailable, open Chalkline in Chrome or Edge.";
+  return "Look for Install in the address bar or browser menu. If it’s unavailable, open Klaslane in Chrome or Edge.";
 }
 
 export function InstallAppPrompt() {
@@ -63,7 +63,7 @@ export function InstallAppPrompt() {
 
     if (import.meta.env.PROD && "serviceWorker" in navigator) {
       void navigator.serviceWorker.register("/sw.js").catch((error: unknown) => {
-        console.warn("Chalkline service worker registration failed", error);
+        console.warn("Klaslane service worker registration failed", error);
       });
     }
 
@@ -103,12 +103,12 @@ export function InstallAppPrompt() {
 
   return (
     <aside
-      aria-label="Install Chalkline"
+      aria-label="Install Klaslane"
       className="fixed right-[max(0.75rem,env(safe-area-inset-right))] bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-[max(0.75rem,env(safe-area-inset-left))] z-40 max-w-sm rounded-xl border bg-card p-3 text-card-foreground shadow-lg sm:left-auto"
     >
       <div className="flex items-center gap-2">
         <Download aria-hidden="true" className="size-4 shrink-0 text-primary" />
-        <span className="flex-1 text-sm font-semibold">Install Chalkline</span>
+        <span className="flex-1 text-sm font-semibold">Install Klaslane</span>
         {!instructions && (
           <Button type="button" size="sm" onClick={() => void install()}>
             Install

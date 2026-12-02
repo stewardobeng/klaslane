@@ -11,11 +11,11 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, HttpUrl, StringConstraints, TypeAdapter, ValidationError
 from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert
 
 from ..config import settings
 from ..deps import CurrentUser, DbSession, classroom_status, get_classroom
-from ..models import Classroom, ClassroomMembership, ClassroomResource, Class, ClassStatus, User, UserRole, utcnow
+from ..models import Classroom, ClassroomMembership, ClassroomResource, Class, ClassStatus, School, SchoolMember, User, UserRole, utcnow
+from ..student_enrollment import request_enrollment
 from ..schemas import ClassOut, ORMModel
 from ..security import client_ip, join_limiter
 from .classes import _new_join_code, _to_out
@@ -29,6 +29,7 @@ class ClassroomIn(BaseModel):
     title: Title
     subject: str = Field(default="General", max_length=120)
     description: str = Field(default="", max_length=4000)
+    school_id: uuid.UUID | None = None
 
 
 class ClassroomOut(ORMModel):
@@ -40,6 +41,8 @@ class ClassroomOut(ORMModel):
     membership: Literal["host", "pending", "approved", "declined"]
     enrollment_code: str | None = None
     has_live_session: bool = False
+    can_edit: bool = False
+    school_id: uuid.UUID | None = None
 
 
 class EnrollmentIn(BaseModel):
@@ -88,7 +91,7 @@ def _live_session_exists(classroom_id):
 
 
 def summarize(
-    classroom: Classroom, teacher: str, membership: str, *, has_live_session: bool = False,
+    classroom: Classroom, teacher: str, membership: str, *, has_live_session: bool = False, can_edit: bool = False,
 ) -> ClassroomOut:
     can_open = membership in ("host", "approved")
     return ClassroomOut(
@@ -100,6 +103,8 @@ def summarize(
         membership=membership,
         enrollment_code=classroom.enrollment_code if membership == "host" else None,
         has_live_session=can_open and has_live_session,
+        can_edit=can_edit,
+        school_id=classroom.school_id,
     )
 
 
@@ -125,16 +130,22 @@ def list_classrooms(user: CurrentUser, db: DbSession):
 def create_classroom(payload: ClassroomIn, user: CurrentUser, db: DbSession):
     if user.role not in (UserRole.instructor, UserRole.admin):
         raise HTTPException(status_code=403, detail="Only instructors can create classrooms")
+    if payload.school_id and (
+        not db.get(School, payload.school_id)
+        or (user.role != UserRole.admin and not db.get(SchoolMember, (payload.school_id, user.id)))
+    ):
+        raise HTTPException(403, "Your account is not part of this school")
     room = Classroom(
         title=payload.title,
         subject=payload.subject.strip() or "General",
         description=payload.description.strip(),
         host_id=user.id,
+        school_id=payload.school_id,
         enrollment_code=secrets.token_hex(5),
     )
     db.add(room)
     db.commit()
-    return summarize(room, user.name, "host")
+    return summarize(room, user.name, "host", can_edit=True)
 
 
 @router.post("/enroll", response_model=ClassroomOut)
@@ -150,11 +161,7 @@ def request_membership(payload: EnrollmentIn, request: Request, user: CurrentUse
     room, teacher, is_live = row
     if room.host_id == user.id or user.role == UserRole.admin:
         return summarize(room, teacher, "host", has_live_session=is_live)
-    db.execute(
-        insert(ClassroomMembership)
-        .values(classroom_id=room.id, user_id=user.id, status="pending")
-        .on_conflict_do_nothing()
-    )
+    request_enrollment(db, user, room)
     db.commit()
     return summarize(
         room, teacher, classroom_status(db, room.id, user.id) or "pending", has_live_session=is_live,
@@ -192,10 +199,27 @@ def get_detail(room_id: uuid.UUID, user: CurrentUser, db: DbSession):
         classroom=summarize(
             room, teacher.name, "host" if manages else "approved",
             has_live_session=bool(db.scalar(select(_live_session_exists(room.id)))),
+            can_edit=room.host_id == user.id,
         ),
         sessions=[_to_out(db, session, user) for session in sessions],
         resources=[ResourceOut.model_validate(resource) for resource in resources],
         members=members,
+    )
+
+
+@router.put("/{room_id}", response_model=ClassroomOut)
+def update_classroom(room_id: uuid.UUID, payload: ClassroomIn, user: CurrentUser, db: DbSession):
+    room = get_classroom(db, room_id, user, manage=True)
+    if room.host_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the classroom creator can edit its details")
+    room.title = payload.title
+    room.subject = payload.subject.strip() or "General"
+    room.description = payload.description.strip()
+    db.commit()
+    return summarize(
+        room, user.name, "host",
+        has_live_session=bool(db.scalar(select(_live_session_exists(room.id)))),
+        can_edit=True,
     )
 
 
@@ -207,6 +231,8 @@ def decide_membership(room_id: uuid.UUID, member_id: uuid.UUID, decision: Member
         raise HTTPException(status_code=404, detail="No membership request found")
     if membership.status == "approved" and decision.status != "approved":
         raise HTTPException(status_code=409, detail="This request was already approved")
+    if room.school_id and decision.status == "approved" and not db.get(SchoolMember, (room.school_id, member_id)):
+        raise HTTPException(409, "Add this account to the school roster before approving classroom access")
     membership.status = decision.status
     member = db.get(User, member_id)
     db.commit()

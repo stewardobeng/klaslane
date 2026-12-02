@@ -509,11 +509,11 @@ export function RoomStage({
     }
     const target = window.open("about:blank", "_blank");
     if (!target) {
-      toast.error("Allow pop-ups for Chalkline to open the presentation in a new tab.");
+      toast.error("Allow pop-ups for Klaslane to open the presentation in a new tab.");
       return;
     }
     target.opener = null;
-    target.document.title = "Presentation — Chalkline";
+    target.document.title = "Presentation — Klaslane";
     target.document.documentElement.lang = "en";
     for (const stylesheet of document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')) {
       const link = target.document.createElement("link");

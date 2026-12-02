@@ -226,6 +226,26 @@
 .animate-fade-in {
   animation: fade-in 0.25s ease-out both;
 }
+
+@keyframes page-loader-reveal {
+  from { opacity: 0; visibility: hidden; transform: translateY(4px); }
+  to { opacity: 1; visibility: visible; transform: translateY(0); }
+}
+
+@keyframes page-loader-spin {
+  to { transform: rotate(1turn); }
+}
+
+.page-loader {
+  animation: page-loader-reveal 180ms ease-out both;
+}
+
+.page-loader-orbit {
+  background: conic-gradient(from 45deg, transparent 20%, color-mix(in oklab, var(--primary) 26%, transparent) 55%, var(--primary) 100%);
+  mask-image: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px));
+  animation: page-loader-spin 1s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -306,4 +326,11 @@
 .room-presentation-controls {
   padding-inline: max(0.75rem, env(safe-area-inset-left)) max(0.75rem, env(safe-area-inset-right));
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+@media (hover: hover) {
+  .live-room :is(button, [role="button"]):where(:not(:disabled, [aria-disabled="true"], [data-room-hover-exempt])):hover {
+    --room-hover-fill: color-mix(in oklab, currentColor 14%, transparent);
+    background-image: linear-gradient(var(--room-hover-fill), var(--room-hover-fill));
+  }
 }

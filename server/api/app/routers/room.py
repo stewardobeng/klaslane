@@ -9,19 +9,24 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from pathlib import Path
 from threading import Lock
+from typing import Literal
 
 from fastapi import APIRouter, File, HTTPException, Path as PathParam, UploadFile, status
 from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 
 from ..config import settings
-from ..deps import CurrentUser, DbSession, audit, get_class_for_read, get_managed_class
+from ..deps import CurrentUser, DbSession, audit, get_class_for_read, get_classroom, get_managed_class
 from ..models import (
     ChatMessage,
     Class,
+    ClassBoard,
     ClassParticipant,
     ClassStatus,
     ParticipantStatus,
+    PrivateNote,
     Document,
     ParticipantRole,
     Task,
@@ -54,6 +59,62 @@ ALLOWED_UPLOAD = {
     "image/jpeg": ".jpg",
     "image/webp": ".webp",
 }
+
+
+class NoteBody(BaseModel):
+    body: str = Field(max_length=16000)
+
+
+def _note_scope(db, user, scope, scope_id):
+    if scope == "classrooms":
+        return get_classroom(db, scope_id, user).id
+    klass = get_class_for_read(db, scope_id, user)
+    return klass.classroom_id or klass.id
+
+
+@router.get("/{scope}/{scope_id}/my-notes", response_model=NoteBody)
+def read_my_notes(scope: Literal["classrooms", "classes"], scope_id: uuid.UUID, user: CurrentUser, db: DbSession):
+    note_id = _note_scope(db, user, scope, scope_id)
+    note = db.get(PrivateNote, (user.id, note_id))
+    return NoteBody(body=note.body if note else "")
+
+
+@router.put("/{scope}/{scope_id}/my-notes", response_model=NoteBody)
+def save_my_notes(scope: Literal["classrooms", "classes"], scope_id: uuid.UUID, payload: NoteBody, user: CurrentUser, db: DbSession):
+    note_id = _note_scope(db, user, scope, scope_id)
+    write = insert(PrivateNote).values(user_id=user.id, scope_id=note_id, body=payload.body)
+    db.execute(write.on_conflict_do_update(index_elements=["user_id", "scope_id"], set_={"body": write.excluded.body}))
+    db.commit()
+    return payload
+
+
+class BoardBody(BaseModel):
+    scene: str = Field(max_length=24_000_000)
+
+
+def _active_board_class(db, class_id, user):
+    klass = get_managed_class(db, class_id, user)
+    if klass.host_id != user.id:
+        raise HTTPException(403, "Only the room host can edit the board")
+    if klass.status != ClassStatus.live:
+        raise HTTPException(409, "The board is available while the session is live")
+    return klass
+
+
+@router.get("/classes/{class_id}/board", response_model=BoardBody)
+def read_board(class_id: uuid.UUID, user: CurrentUser, db: DbSession):
+    _active_board_class(db, class_id, user)
+    board = db.get(ClassBoard, class_id)
+    return BoardBody(scene=board.scene if board else "")
+
+
+@router.put("/classes/{class_id}/board", status_code=204)
+def save_board(class_id: uuid.UUID, payload: BoardBody, user: CurrentUser, db: DbSession):
+    _active_board_class(db, class_id, user)
+    write = insert(ClassBoard).values(class_id=class_id, scene=payload.scene)
+    db.execute(write.on_conflict_do_update(index_elements=["class_id"], set_={"scene": write.excluded.scene}))
+    db.commit()
+    return Response(status_code=204)
 
 
 # ---------------- chat ----------------

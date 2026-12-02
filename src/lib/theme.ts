@@ -2,8 +2,8 @@ import { useSyncExternalStore } from "react";
 
 export type Theme = "light" | "dark";
 
-const storageKey = "chalkline.theme";
-const themeChanged = "chalkline-theme";
+const storageKey = "klaslane.theme";
+const themeChanged = "klaslane-theme";
 
 export const initializeTheme = `try { document.documentElement.classList.toggle("dark", localStorage.getItem("${storageKey}") !== "light"); } catch {}`;
 

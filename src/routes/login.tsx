@@ -10,12 +10,19 @@ import { PasswordInput } from "@/components/ui/password-input";
 import { AuthenticatorCode } from "@/components/app/AuthenticatorCode";
 import { Logo } from "@/components/app/AppShell";
 import { loadSession, readSignInEmail, signIn, useSession, verifySignIn } from "@/lib/session";
+import { publicEntryHeaders, redirectSignedIn } from "@/lib/public-entry";
 
 export const Route = createFileRoute("/login")({
+  beforeLoad: redirectSignedIn,
+  headers: () => publicEntryHeaders,
+  validateSearch: (search: Record<string, unknown>): { sso?: "verify" | "failed" | "unavailable" } =>
+    search["sso"] === "verify" || search["sso"] === "failed" || search["sso"] === "unavailable"
+      ? { sso: search["sso"] }
+      : {},
   head: () => ({
     meta: [
-      { title: "Sign in — Chalkline" },
-      { name: "description", content: "Sign in to your Chalkline live classroom." },
+      { title: "Sign in — Klaslane" },
+      { name: "description", content: "Sign in to your Klaslane live classroom." },
     ],
   }),
   component: Login,
@@ -25,10 +32,12 @@ export function AuthShell({
   title,
   subtitle,
   children,
+  allowSignedIn = false,
 }: {
   title: string;
   subtitle: string;
   children: React.ReactNode;
+  allowSignedIn?: boolean;
 }) {
   const nav = useNavigate();
   const { user } = useSession();
@@ -36,8 +45,8 @@ export function AuthShell({
     void loadSession();
   }, []);
   useEffect(() => {
-    if (user) void nav({ to: "/dashboard", replace: true });
-  }, [nav, user]);
+    if (user && !allowSignedIn) void nav({ to: "/dashboard", replace: true });
+  }, [allowSignedIn, nav, user]);
 
   return (
     <main className="grid min-h-dvh place-items-center p-4">
@@ -59,7 +68,9 @@ export function AuthShell({
 }
 
 function Login() {
+  const { sso } = Route.useSearch();
   const [email, setEmail] = useState("");
+  const [needsClassroom, setNeedsClassroom] = useState(false);
   const [challenge, setChallenge] = useState<SignInChallenge | null>(null);
   const [method, setMethod] = useState<VerificationMethod>("authenticator");
   const [whatsAppSent, setWhatsAppSent] = useState(false);
@@ -76,6 +87,24 @@ function Login() {
   useEffect(() => {
     setEmail((value) => value || readSignInEmail());
   }, []);
+
+  useEffect(() => {
+    if (sso === "unavailable") setError("School sign-in is unavailable for that code.");
+    if (sso === "failed") setError("School sign-in could not be completed. Check that you linked your school account in Klaslane.");
+    if (sso !== "verify") return;
+    let active = true;
+    setBusy(true);
+    void api.schoolSsoFactor().then((result) => {
+      if (!active) return;
+      setChallenge(result);
+      setMethod(result.methods?.[0] ?? "authenticator");
+    }).catch(() => {
+      if (active) setError("Start school sign-in again to verify your account.");
+    }).finally(() => {
+      if (active) setBusy(false);
+    });
+    return () => { active = false; };
+  }, [sso]);
 
   useEffect(() => {
     if (!cooldown) return;
@@ -108,7 +137,11 @@ function Login() {
       if (challenge) {
         await verifySignIn(challenge.challenge, String(form.get("code") ?? "").trim(), method);
       } else {
-        const result = await signIn(email.trim(), String(form.get("password") ?? ""));
+        const result = await signIn(
+          email.trim(),
+          String(form.get("password") ?? ""),
+          String(form.get("classroom_code") ?? "").trim(),
+        );
         if ("challenge" in result) {
           setChallenge(result);
           setMethod(result.methods?.[0] ?? "authenticator");
@@ -119,6 +152,9 @@ function Login() {
       }
       toast.success("Welcome back");
     } catch (err) {
+      if (err instanceof Error && err.message.startsWith("Classroom approval required.")) {
+        setNeedsClassroom(true);
+      }
       setError(err instanceof Error ? err.message : "Could not sign in");
     } finally {
       setBusy(false);
@@ -221,6 +257,23 @@ function Login() {
                 placeholder="••••••••"
               />
             </div>
+            {needsClassroom && (
+              <div className="space-y-2">
+                <Label htmlFor="classroom_code">Classroom enrollment code</Label>
+                <Input
+                  id="classroom_code"
+                  name="classroom_code"
+                  maxLength={24}
+                  autoComplete="off"
+                />
+              </div>
+            )}
+            <Link
+              to="/reset-password"
+              className="block text-sm font-medium text-primary hover:underline"
+            >
+              Forgot password?
+            </Link>
           </>
         )}
         {error && (
@@ -257,6 +310,16 @@ function Login() {
           </Button>
         )}
       </form>
+      {!challenge && (
+        <details className="mt-4 rounded-lg border p-3 text-sm">
+          <summary className="cursor-pointer font-semibold">Sign in through your school</summary>
+          <form action="/api/v1/auth/sso/start" method="get" className="mt-3 grid gap-2">
+            <Label htmlFor="school-sign-in-code">School sign-in code</Label>
+            <Input id="school-sign-in-code" name="school" required maxLength={63} autoComplete="off" />
+            <Button type="submit" variant="outline">Continue to school sign-in</Button>
+          </form>
+        </details>
+      )}
       {!challenge && (
         <p className="mt-6 text-center text-sm text-muted-foreground">
           New here?{" "}

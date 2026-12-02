@@ -40,6 +40,7 @@ services:
 
   egress:
     image: livekit/egress:v1.9.0
+    scale: ${EGRESS_WORKERS:-1}
     restart: unless-stopped
     cap_add: ["SYS_ADMIN"]
     environment:

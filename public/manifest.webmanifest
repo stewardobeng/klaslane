@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "Chalkline",
-  "short_name": "Chalkline",
+  "name": "Klaslane",
+  "short_name": "Klaslane",
   "description": "Host and join live online classes.",
   "start_url": "/",
   "scope": "/",
@@ -9,10 +9,10 @@
   "background_color": "#f4f7f5",
   "theme_color": "#1c4935",
   "icons": [
-    { "src": "/icons/chalkline-192.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "/icons/chalkline-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icons/klaslane-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icons/klaslane-512.png", "sizes": "512x512", "type": "image/png" },
     {
-      "src": "/icons/chalkline-maskable.png",
+      "src": "/icons/klaslane-maskable.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"

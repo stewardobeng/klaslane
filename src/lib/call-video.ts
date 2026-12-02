@@ -42,12 +42,6 @@ export function screenShareMode(value: string | undefined): ScreenShareMode {
   return value === "motion" ? "motion" : "slides";
 }
 
-const screenShareLow = new VideoPreset(960, 540, 1_500_000, 18, "medium");
-const screenShareMid = [
-  new VideoPreset(1920, 1080, 5_500_000, 30, "medium"),
-  new VideoPreset(1280, 720, 2_800_000, 27, "medium"),
-];
-
 export const callVideoEncodings = {
   videoEncoding: { ...VideoPresets.h720.encoding, maxBitrate: 1_500_000 },
   videoSimulcastLayers: [VideoPresets.h180, VideoPresets.h360],
@@ -95,22 +89,13 @@ export async function shareVideoTrack(
     if (previous !== capture) previous.stop();
     await existing.setDegradationPreference(degradationPreference).catch(() => undefined);
   } else {
-    const { width, height } = capture.getSettings();
-    const shortEdge = Math.min(
-      width ?? presentationResolution.width,
-      height ?? presentationResolution.height,
-    );
-    const mid = screenShareMid.find((layer) => layer.height < shortEdge * 0.9);
     await participant.publishTrack(capture, {
       source: Track.Source.ScreenShare,
       videoCodec: "vp8",
       degradationPreference,
-      // A replacement track keeps the publication and its initial encoding limits.
+      // Keep screen text in one full-size encoding when switching between shared sources.
+      simulcast: false,
       screenShareEncoding: presentationEncoding,
-      screenShareSimulcastLayers: [
-        ...(screenShareLow.height < shortEdge * 0.9 ? [screenShareLow] : []),
-        ...(mid ? [mid] : []),
-      ],
     });
   }
   const oldAudio = participant.getTrackPublication(Track.Source.ScreenShareAudio)?.audioTrack;

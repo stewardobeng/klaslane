@@ -70,7 +70,7 @@ export function LiveKitProviders() {
               LiveKit providers
             </h2>
             <p className="mt-1 text-sm text-muted-foreground">
-              Chalkline assigns new rooms to healthy providers with enough seats.
+              Klaslane assigns new rooms to healthy providers with enough seats.
             </p>
           </div>
         </div>

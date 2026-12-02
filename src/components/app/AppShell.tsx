@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   BookOpen,
+  School,
   DoorOpen,
   LayoutDashboard,
   LogOut,
@@ -17,6 +18,7 @@ import {
 import { toast } from "sonner";
 import { ThemeToggle } from "@/components/app/ThemeToggle";
 import { AccountAvatar } from "@/components/app/AccountAvatar";
+import { PageLoader } from "@/components/app/PageLoader";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -29,7 +31,7 @@ import type { User } from "@/lib/api";
 import { loadSession, signOut, useSession } from "@/lib/session";
 
 export type DashboardAction = "classroom" | "enroll" | "meeting";
-export type WorkspaceView = "overview" | "classrooms" | "meetings";
+export type WorkspaceView = "overview" | "classrooms" | "meetings" | "schools";
 
 export function Logo({ inverse = false }: { inverse?: boolean }) {
   return (
@@ -39,7 +41,7 @@ export function Logo({ inverse = false }: { inverse?: boolean }) {
       >
         <BookOpen className="size-[18px]" strokeWidth={1.8} aria-hidden="true" />
       </span>
-      Chalkline
+      Klaslane
     </Link>
   );
 }
@@ -54,13 +56,7 @@ export function RequireUser({ children }: { children: ReactNode }) {
     if (!loading && !user && !error) void nav({ to: "/login", replace: true });
   }, [loading, user, error, nav]);
   if (loading) {
-    return (
-      <div className="grid min-h-screen place-items-center">
-        <div className="flex items-center gap-3 text-muted-foreground">
-          <span className="size-2 animate-ping rounded-full bg-primary" /> Loading your workspace…
-        </div>
-      </div>
-    );
+    return <PageLoader delayed label="Loading your workspace…" />;
   }
   if (!user && error) {
     return (
@@ -183,6 +179,7 @@ const views = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
   { id: "classrooms", label: "Classrooms", icon: BookOpen },
   { id: "meetings", label: "Meeting rooms", icon: Video },
+  { id: "schools", label: "Schools", icon: School },
 ] as const;
 
 const navItem =

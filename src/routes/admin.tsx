@@ -1,8 +1,10 @@
+import { OnboardingSettings } from "@/components/app/OnboardingSettings";
 import { MeetingPermissions } from "@/components/app/MeetingPermissions";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { Activity, BookOpen, ChevronDown, Users } from "lucide-react";
 import { AdminRecordings, SystemUsageCards } from "@/components/app/AdminRecordings";
+import { CallHealthPanel } from "@/components/app/CallHealthPanel";
 import { AccountAvatar } from "@/components/app/AccountAvatar";
 import { AppShell, RequireUser, StatusPill } from "@/components/app/AppShell";
 import { FirefliesKeys } from "@/components/app/FirefliesKeys";
@@ -13,7 +15,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { useSession } from "@/lib/session";
 
 export const Route = createFileRoute("/admin")({
-  head: () => ({ meta: [{ title: "Admin — Chalkline" }] }),
+  head: () => ({ meta: [{ title: "Admin — Klaslane" }] }),
   component: () => (
     <RequireUser>
       <AppShell active="admin">
@@ -81,6 +83,8 @@ function Admin() {
       </div>
 
       <SystemUsageCards />
+      <CallHealthPanel />
+      <OnboardingSettings />
       <AdminRecordings />
       <FirefliesKeys />
       <MeetingPermissions />

@@ -102,7 +102,7 @@ def job_info(job: FirefliesJob | None):
 @router.get("/recordings/{recording_id}/transcript")
 def transcript(recording_id: uuid.UUID, user: CurrentUser, db: DbSession, response: Response):
     rec = db.get(Recording, recording_id)
-    if not rec:
+    if not rec or rec.capture_group:
         raise HTTPException(404, "Recording not found")
     klass = get_class_for_read(db, rec.class_id, user)
     if not klass.classroom_id and not can_manage(user, klass):
@@ -115,10 +115,35 @@ def transcript(recording_id: uuid.UUID, user: CurrentUser, db: DbSession, respon
     return job_info(db.get(FirefliesJob, recording_id))
 
 
+def _vtt_time(seconds: float) -> str:
+    hours, rest = divmod(round(seconds * 1000), 3_600_000)
+    minutes, rest = divmod(rest, 60_000)
+    seconds, milliseconds = divmod(rest, 1000)
+    return f"{hours:02}:{minutes:02}:{seconds:02}.{milliseconds:03}"
+
+
+@router.get("/recordings/{recording_id}/captions.vtt", response_class=Response)
+def captions(recording_id: uuid.UUID, user: CurrentUser, db: DbSession, response: Response):
+    result = transcript(recording_id, user, db, response)["result"]
+    if not result:
+        raise HTTPException(404, "Captions are not ready")
+    cues = []
+    for sentence in result.get("sentences", []):
+        start, end = sentence.get("start_time"), sentence.get("end_time")
+        if not isinstance(start, (int, float)) or not isinstance(end, (int, float)) or not 0 <= start < end <= 172800:
+            continue
+        line = " ".join(str(sentence.get("text") or "").split())
+        if line:
+            safe = line.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            cues.append(f"{_vtt_time(start)} --> {_vtt_time(end)}\n{safe}")
+    return Response("WEBVTT\n\n" + "\n\n".join(cues) + "\n", media_type="text/vtt",
+                    headers={"Cache-Control": "no-store"})
+
+
 @router.post("/recordings/{recording_id}/transcript", status_code=202)
 def queue_transcript(recording_id: uuid.UUID, user: CurrentUser, db: DbSession):
     rec = db.scalar(select(Recording).where(Recording.id == recording_id).with_for_update())
-    if not rec:
+    if not rec or rec.capture_group:
         raise HTTPException(404, "Recording not found")
     get_managed_class(db, rec.class_id, user)
     if rec.status != RecordingStatus.completed:

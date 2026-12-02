@@ -52,7 +52,7 @@ const copy = {
   },
   "whatsapp-code": {
     title: "Verify your WhatsApp account",
-    description: "Enter the six-digit code Chalkline sent over WhatsApp.",
+    description: "Enter the six-digit code Klaslane sent over WhatsApp.",
     action: "Verify WhatsApp",
   },
   "disable-whatsapp": {
@@ -334,7 +334,7 @@ function RecoveryList({ codes, done }: { codes: string[]; done: () => void }) {
     const url = URL.createObjectURL(new Blob([codes.join("\n") + "\n"], { type: "text/plain" }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = "chalkline-recovery-codes.txt";
+    link.download = "klaslane-recovery-codes.txt";
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }

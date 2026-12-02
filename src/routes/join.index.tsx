@@ -11,7 +11,7 @@ import { loadSession, saveRoomSession, useSession } from "@/lib/session";
 import { openLobbyInTab, openSessionTab } from "@/lib/session-tab";
 
 export const Route = createFileRoute("/join/")({
-  head: () => ({ meta: [{ title: "Join a meeting — Chalkline" }] }),
+  head: () => ({ meta: [{ title: "Join a meeting — Klaslane" }] }),
   validateSearch: (search: Record<string, unknown>) => ({
     sessionTab: search["sessionTab"] === true ? true : undefined,
   }),

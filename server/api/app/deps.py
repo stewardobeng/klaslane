@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from .config import settings
 from .db import get_db
 from .models import AuditEvent, Class, ClassParticipant, Classroom, ClassroomMembership, ClassStatus, Invitation, ParticipantRole, ParticipantStatus, RefreshToken, User, UserRole, utcnow
+from .student_enrollment import ENROLLMENT_REQUIRED, enrollment_blocked
 from .security import constant_time_eq, decode_token
 
 DbSession = Annotated[Session, Depends(get_db)]
@@ -43,6 +44,8 @@ def _user_from_token(db: Session, token: str) -> User:
     user = db.get(User, user_id)
     if not user or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+    if enrollment_blocked(db, user):
+        raise HTTPException(401, ENROLLMENT_REQUIRED)
     return user
 
 

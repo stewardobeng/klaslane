@@ -30,12 +30,28 @@ async def notify(participant: ClassParticipant, outcome: str | None = None) -> N
     await hub.send_to(room_id, str(participant.id), {**event, "outcome": outcome})
 
 
+def publish_sources(participant: ClassParticipant, screen_allowed: bool) -> list[str]:
+    sources = []
+    if not participant.camera_locked:
+        sources.append("camera")
+    if not participant.mic_locked:
+        sources.append("microphone")
+    if screen_allowed:
+        sources.extend(("screen_share", "screen_share_audio"))
+    return sources
+
+
+async def apply_publish_permissions(participant: ClassParticipant, screen_allowed: bool) -> None:
+    sources = [api.TrackSource.Value(source.upper()) for source in publish_sources(participant, screen_allowed)]
+    await livekit_svc.set_publish_sources(
+        livekit_svc.room_name(str(participant.class_id)), participant.identity, sources,
+        class_connection(participant.klass),
+    )
+
+
 async def revoke(participant: ClassParticipant) -> None:
     try:
-        await livekit_svc.set_screen_share(
-            livekit_svc.room_name(str(participant.class_id)), participant.identity, False,
-            class_connection(participant.klass),
-        )
+        await apply_publish_permissions(participant, False)
     except api.TwirpError as exc:
         if exc.code != api.TwirpErrorCode.NOT_FOUND:
             raise

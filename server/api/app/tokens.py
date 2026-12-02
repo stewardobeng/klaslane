@@ -10,6 +10,7 @@ from fastapi import Depends, Header, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from .config import settings
+from .student_enrollment import enrollment_blocked
 from .db import get_db
 from .deps import can_manage, classroom_status
 from .models import Class, ClassParticipant, ClassStatus, ParticipantRole, ParticipantStatus, User
@@ -58,11 +59,13 @@ def resolve_participant(db: Session, token: str) -> tuple[ClassParticipant, Clas
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not admitted to this class")
     if (klass.classroom_id or klass.is_meeting) and klass.status != ClassStatus.live:
         raise HTTPException(status_code=403, detail="This room is no longer live")
+    user = db.get(User, participant.user_id) if participant.user_id else None
+    if participant.user_id and (not user or not user.is_active or enrollment_blocked(db, user)):
+        raise HTTPException(403, "Account access is restricted")
     if klass.classroom_id:
         if participant.role == ParticipantRole.guest:
             allowed = klass.allow_guests
         else:
-            user = db.get(User, participant.user_id) if participant.user_id else None
             allowed = user and user.is_active and (
                 can_manage(user, klass) or classroom_status(db, klass.classroom_id, user.id) == "approved"
             )
