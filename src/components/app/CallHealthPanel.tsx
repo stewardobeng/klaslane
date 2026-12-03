@@ -44,7 +44,7 @@ export function CallHealthPanel() {
             const full = provider.reserved + provider.room_limit > provider.capacity;
             return (
               <div key={provider.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm">
-                <p className="font-medium">{provider.name}</p>
+                <p className="min-w-0 font-medium wrap-anywhere">{provider.name}</p>
                 <p className={provider.reachable && !full ? "text-muted-foreground" : "text-destructive"}>
                   {provider.reachable
                     ? `${provider.reserved}/${provider.capacity} seats reserved · ${provider.connected} connected${full ? " · No new room capacity" : ""}`
@@ -58,7 +58,7 @@ export function CallHealthPanel() {
             <ul className="mt-2 divide-y text-sm">
               {data.recent.map((item, index) => (
                 <li key={`${item.at}-${index}`} className="flex flex-wrap justify-between gap-1 py-2">
-                  <span>{eventNames[item.event] ?? item.event} · {item.class_title}</span>
+                  <span className="min-w-0 wrap-anywhere">{eventNames[item.event] ?? item.event} · {item.class_title}</span>
                   <span className="text-muted-foreground">
                     {formatWhen(item.at)}{item.duration_ms !== null ? ` · ${(item.duration_ms / 1000).toFixed(1)} s` : ""}
                   </span>

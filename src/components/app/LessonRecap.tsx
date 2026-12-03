@@ -81,7 +81,7 @@ export function LessonRecap({ classId, classroomId, canManage }: {
             <ul className="divide-y text-sm">
               {attendance.rows.map((row) => (
                 <li key={row.id} className="flex flex-wrap justify-between gap-1 py-2">
-                  <span>{row.name}</span>
+                  <span className="min-w-0 wrap-anywhere">{row.name}</span>
                   <span className="text-muted-foreground">
                     {row.automatic === null ? "Unavailable" : row.automatic ? "Present" : "Absent"} · {row.minutes} min
                   </span>

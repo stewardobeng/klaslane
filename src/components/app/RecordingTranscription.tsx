@@ -76,7 +76,7 @@ export function RecordingTranscription({
       {data?.result && (
         <details>
           <summary className="cursor-pointer font-semibold">Transcript and summary</summary>
-          <div className="mt-2 max-h-96 space-y-2 overflow-y-auto rounded-lg border p-3">
+          <div className="mt-2 max-h-96 space-y-2 overflow-y-auto rounded-lg border p-3 wrap-anywhere">
             {data.result.summary?.overview && (
               <p className="whitespace-pre-wrap">{data.result.summary.overview}</p>
             )}

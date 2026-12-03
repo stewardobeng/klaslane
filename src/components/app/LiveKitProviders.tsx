@@ -62,7 +62,7 @@ export function LiveKitProviders() {
 
   return (
     <section aria-labelledby="livekit-heading" className="rounded-2xl border bg-card">
-      <div className="flex flex-wrap items-start justify-between gap-4 border-b p-5">
+      <div className="flex flex-wrap items-start justify-between gap-4 border-b p-3 sm:p-5">
         <div className="flex items-start gap-3">
           <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground">
             <Server className="size-4" aria-hidden="true" />
@@ -76,10 +76,11 @@ export function LiveKitProviders() {
             </p>
           </div>
         </div>
-        <div className="flex gap-2">
+        <div className="flex w-full flex-wrap gap-2 sm:w-auto">
           <Button
             variant="outline"
             size="icon"
+            className="shrink-0"
             aria-label="Refresh provider usage"
             disabled={loading}
             onClick={() => void refresh()}
@@ -87,6 +88,7 @@ export function LiveKitProviders() {
             <RefreshCw className={loading ? "animate-spin" : undefined} aria-hidden="true" />
           </Button>
           <Button
+            className="flex-1 px-2 sm:flex-none sm:px-4"
             onClick={() => {
               setNotice("");
               setEditing("new");
@@ -94,7 +96,7 @@ export function LiveKitProviders() {
           >
             <Plus aria-hidden="true" /> Add meeting provider
           </Button>
-          <Button onClick={() => { setNotice(""); setEditing("new-recorder"); }}>
+          <Button className="h-auto min-h-10 flex-1 px-2 whitespace-normal sm:flex-none sm:px-4" onClick={() => { setNotice(""); setEditing("new-recorder"); }}>
             <Plus aria-hidden="true" /> Add cloud recording profile
           </Button>
         </div>
@@ -122,7 +124,7 @@ export function LiveKitProviders() {
             >
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-sm font-semibold">{provider.name}</h3>
+                  <h3 className="text-sm font-semibold wrap-anywhere">{provider.name}</h3>
                   <StatusPill status={status} />
                 </div>
                 <p className="mt-1 break-all text-xs text-muted-foreground">
@@ -517,9 +519,9 @@ function RecordingAssignmentForm({ label, targets, providers, saving, save }: {
 }) {
   const [id, setId] = useState("");
   const target = targets.find((item) => item.id === id);
-  const selectClass = "h-10 w-full rounded-lg border bg-card px-3 text-sm";
+  const selectClass = "h-10 w-full min-w-0 rounded-lg border bg-card px-3 text-sm";
   return (
-    <form className="grid content-start gap-2" onSubmit={(event) => {
+    <form className="grid min-w-0 content-start gap-2" onSubmit={(event) => {
       event.preventDefault();
       if (target) save(target.id, String(new FormData(event.currentTarget).get("profile") ?? ""));
     }}>

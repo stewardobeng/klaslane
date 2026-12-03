@@ -88,7 +88,7 @@ function InviteJoin() {
         <Logo />
         {klass ? (
           <>
-            <p className="mt-6 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <p className="mt-6 text-xs font-semibold uppercase tracking-wide text-muted-foreground wrap-anywhere">
               {klass.subject}
             </p>
             <h1 className="mt-1 text-3xl leading-tight font-bold tracking-[-0.045em] wrap-anywhere sm:text-4xl">
@@ -99,7 +99,7 @@ function InviteJoin() {
               {klass.duration_min} min
             </p>
             {klass.host_name && (
-              <p className="mt-1 text-sm text-muted-foreground">Hosted by {klass.host_name}</p>
+              <p className="mt-1 text-sm text-muted-foreground wrap-anywhere">Hosted by {klass.host_name}</p>
             )}
           </>
         ) : (

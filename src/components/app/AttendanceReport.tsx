@@ -1,9 +1,20 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api, formatWhen, type AttendanceRules, type Klass } from "@/lib/api";
+
+function AttendanceCell({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <td role="cell" className="wrap-anywhere sm:p-2 sm:align-top">
+      <span aria-hidden="true" className="block text-xs font-medium text-muted-foreground sm:hidden">
+        {label}
+      </span>
+      {children}
+    </td>
+  );
+}
 
 export function ClassroomAttendance({
   classroomId,
@@ -59,11 +70,11 @@ export function ClassroomAttendance({
           </p>
         )}
         {rules && (
-          <form className="flex flex-wrap items-end gap-2" onSubmit={submit}>
+          <form className="grid items-end gap-3 min-[380px]:grid-cols-2 xl:grid-cols-4" onSubmit={submit}>
             <label className="grid gap-1 text-sm">
               Match
               <select
-                className="h-10 rounded-md border bg-background px-2"
+                className="h-10 min-w-0 rounded-md border bg-background px-2"
                 value={rules.mode}
                 disabled={update.isPending}
                 onChange={(e) =>
@@ -81,7 +92,7 @@ export function ClassroomAttendance({
                 ["stay_until_last", "Stay into final N minutes"],
               ] as const
             ).map(([field, label]) => (
-              <label key={field} className="text-sm">
+              <label key={field} className="grid gap-1 text-sm">
                 {label}
                 <Input
                   type="number"
@@ -94,13 +105,15 @@ export function ClassroomAttendance({
                 />
               </label>
             ))}
-            <Button variant="outline" type="submit" disabled={update.isPending || !draft}>
-              Save rules
-            </Button>
-            <p className="w-full text-xs text-muted-foreground">
-              These rules apply to every session in this classroom. Enter 0 to turn off a condition.
-              Live results use the planned end time and update when the session ends.
-            </p>
+            <div className="col-span-full flex flex-wrap items-center gap-3">
+              <Button variant="outline" type="submit" disabled={update.isPending || !draft}>
+                Save rules
+              </Button>
+              <p className="text-xs text-muted-foreground sm:flex-1">
+                These rules apply to every session in this classroom. Enter 0 to turn off a condition.
+                Live results use the planned end time and update when the session ends.
+              </p>
+            </div>
           </form>
         )}
         {(result.error || update.error) && (
@@ -118,7 +131,7 @@ export function ClassroomAttendance({
         </div>
         {liveSessions.map((session) => (
           <div key={session.id} className="flex flex-wrap items-center gap-2 text-sm">
-            <span className="font-medium">{session.title}</span>
+            <span className="min-w-0 font-medium wrap-anywhere">{session.title}</span>
             <Button
               size="sm"
               variant="outline"
@@ -143,42 +156,32 @@ export function ClassroomAttendance({
           <p className="text-sm text-muted-foreground">There are no attendance records yet.</p>
         )}
         {report.data && hasRows && (
-          <div className="mt-3 overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b">
-                  <th className="p-2">Session</th>
-                  <th className="p-2">Student</th>
-                  <th className="p-2">Minutes</th>
-                  <th className="p-2">Automatic</th>
-                  <th className="p-2">Snapshot</th>
-                </tr>
-              </thead>
-              <tbody>
-                {report.data.flatMap((session) =>
-                  session.rows.map((row) => (
-                    <tr key={`${session.id}:${row.id}`} className="border-b">
-                      <td className="p-2">
-                        {session.title} · {formatWhen(session.start_at)}
-                      </td>
-                      <td className="p-2">{row.name}</td>
-                      <td className="p-2">{row.minutes}</td>
-                      <td className="p-2">
-                        {row.automatic === null
-                          ? "Unavailable"
-                          : row.automatic
-                            ? "Present"
-                            : "Absent"}
-                      </td>
-                      <td className="p-2">
-                        {row.snapshot === null ? "—" : row.snapshot ? "Present" : "Absent"}
-                      </td>
-                    </tr>
-                  )),
-                )}
-              </tbody>
-            </table>
-          </div>
+          <table role="table" aria-label="Attendance records" className="w-full text-left text-sm max-sm:block">
+            <thead role="rowgroup" className="max-sm:sr-only">
+              <tr role="row" className="border-b">
+                {["Session", "Student", "Minutes", "Automatic", "Snapshot"].map((label) => (
+                  <th key={label} role="columnheader" scope="col" className="p-2">{label}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody role="rowgroup" className="max-sm:grid max-sm:gap-2">
+              {report.data.flatMap((session) =>
+                session.rows.map((row) => (
+                  <tr key={`${session.id}:${row.id}`} role="row" className="border-b max-sm:grid max-sm:grid-cols-3 max-sm:gap-x-2 max-sm:gap-y-3 max-sm:rounded-lg max-sm:border max-sm:p-3 max-sm:[&>td:nth-child(-n+2)]:col-span-full">
+                    <AttendanceCell label="Session">{session.title} · {formatWhen(session.start_at)}</AttendanceCell>
+                    <AttendanceCell label="Student">{row.name}</AttendanceCell>
+                    <AttendanceCell label="Minutes">{row.minutes}</AttendanceCell>
+                    <AttendanceCell label="Automatic">
+                      {row.automatic === null ? "Unavailable" : row.automatic ? "Present" : "Absent"}
+                    </AttendanceCell>
+                    <AttendanceCell label="Snapshot">
+                      {row.snapshot === null ? "—" : row.snapshot ? "Present" : "Absent"}
+                    </AttendanceCell>
+                  </tr>
+                )),
+              )}
+            </tbody>
+          </table>
         )}
       </section>
     </div>

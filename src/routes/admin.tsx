@@ -97,7 +97,7 @@ function Admin() {
         <summary className="cursor-pointer px-4 py-3 text-sm font-semibold">
           LiveKit hosting and recording
         </summary>
-        <div className="border-t p-4">
+        <div className="border-t p-2 sm:p-4">
           <LiveKitProviders />
         </div>
       </details>
@@ -131,7 +131,7 @@ function Admin() {
             <div key={c.id} className="flex min-w-0 items-center gap-2 px-3 py-3 text-sm sm:gap-3 sm:px-5">
               <div className="min-w-0">
                 <p className="truncate font-medium">{c.title}</p>
-                <p className="text-xs text-muted-foreground">
+                <p className="text-xs text-muted-foreground wrap-anywhere">
                   {c.host_name ?? "Unknown host"} · {formatWhen(c.start_at)}
                 </p>
               </div>

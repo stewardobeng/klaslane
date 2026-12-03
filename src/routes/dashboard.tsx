@@ -197,12 +197,12 @@ function Workspace() {
                 : "Meeting rooms"}
           </h1>
           {view === "overview" && (
-            <p className="mt-2 text-sm text-muted-foreground sm:text-base">
+            <p className="mt-2 text-sm text-muted-foreground wrap-anywhere sm:text-base">
               Welcome back, {user?.name.split(/\s+/)[0]}.
             </p>
           )}
         </div>
-        <div className="flex flex-wrap gap-2.5">
+        <div className="flex w-full flex-wrap gap-2.5 *:flex-auto empty:hidden sm:w-auto sm:*:flex-none">
           {view === "classrooms" && (
             <Button
               type="button"
@@ -440,7 +440,7 @@ function ClassroomCard({ classroom }: { classroom: Classroom }) {
           </div>
         </div>
         {classroom.subject && (
-          <p className="mb-1 text-xs font-semibold text-muted-foreground">{classroom.subject}</p>
+          <p className="mb-1 text-xs font-semibold text-muted-foreground wrap-anywhere">{classroom.subject}</p>
         )}
         <h3 className="text-lg leading-snug font-bold wrap-anywhere">{classroom.title}</h3>
         <p className="mt-1 text-sm wrap-anywhere text-muted-foreground">{classroom.teacher}</p>

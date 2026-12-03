@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api, API_BASE, formatWhen, type School, type SchoolWorkspace, type User } from "@/lib/api";
 
-const selectClass = "h-10 w-full rounded-lg border bg-card px-3 text-sm";
+const selectClass = "h-10 w-full min-w-0 rounded-lg border bg-card px-3 text-sm";
 const text = (form: FormData, key: string) => String(form.get(key) ?? "").trim();
 
 export function SchoolWorkspaces({ user, options }: {
@@ -115,8 +115,8 @@ function SchoolDetails({ school, user, refresh }: {
   return (
     <div className="space-y-4">
       <section className="space-y-3 rounded-2xl border bg-card p-4">
-        <h2 className="text-lg font-semibold">{school.name}</h2>
-        <p className="text-sm text-muted-foreground">School sign-in code <strong>{school.slug}</strong></p>
+        <h2 className="text-lg font-semibold wrap-anywhere">{school.name}</h2>
+        <p className="text-sm text-muted-foreground wrap-anywhere">School sign-in code <strong>{school.slug}</strong></p>
         {school.can_link_sso && (
           <Button type="button" variant="outline" disabled={busy} onClick={() => void run(async () => {
             const result = await api.linkSchoolSso(school.id);
@@ -131,7 +131,9 @@ function SchoolDetails({ school, user, refresh }: {
           <ul className="divide-y text-sm">
             {school.classrooms.map((room) => (
               <li key={room.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                {room.can_open ? <Link to="/classrooms/$id" params={{ id: room.id }} className="text-primary underline">{room.title}</Link> : room.title}
+                <div className="min-w-0 wrap-anywhere">
+                  {room.can_open ? <Link to="/classrooms/$id" params={{ id: room.id }} className="text-primary underline">{room.title}</Link> : room.title}
+                </div>
                 {user.role === "admin" && (
                   <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void run(async () => {
                     await api.detachSchoolClassroom(school.id, room.id);
@@ -160,7 +162,7 @@ function SchoolDetails({ school, user, refresh }: {
         )}
       </section>
       {error && <p role="alert" className="rounded-lg border border-destructive p-3 text-sm text-destructive">{error}</p>}
-      {notice && <p role="status" className="rounded-lg border p-3 text-sm">{notice}</p>}
+      {notice && <p role="status" className="rounded-lg border p-3 text-sm wrap-anywhere">{notice}</p>}
       {school.manages && (
         <>
           <SchoolInstructorCodes schoolId={school.id} />
@@ -199,7 +201,7 @@ function SchoolDetails({ school, user, refresh }: {
             <ul className="divide-y text-sm">
               {school.members.map((member) => (
                 <li key={member.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                  <div><p className="font-medium">{member.name}</p><p className="text-muted-foreground">{member.email}</p></div>
+                  <div className="min-w-0 wrap-anywhere"><p className="font-medium">{member.name}</p><p className="text-muted-foreground">{member.email}</p></div>
                   <select className="rounded-md border bg-card px-2 py-1" aria-label={`School role for ${member.name}`}
                     value={member.role} disabled={busy || member.id === user.id}
                     onChange={(event) => {

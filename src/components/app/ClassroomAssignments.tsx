@@ -95,7 +95,7 @@ function Publish({ room, refresh }: { room: string; refresh: () => Promise<void>
             Instructions
             <Textarea name="instructions" maxLength={16000} required />
           </label>
-          <div className="flex flex-wrap gap-3">
+          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,9rem)]">
             <label className="grid gap-1 text-sm">
               Due date (optional)
               <Input type="datetime-local" name="due_at" />
@@ -162,8 +162,8 @@ function StudentWork({
         <p className="font-semibold">
           Grade {submission.score} / {assignment.points}
         </p>
-        {submission.feedback && <p className="whitespace-pre-wrap">{submission.feedback}</p>}
-        {submission.answer && <p className="whitespace-pre-wrap">{submission.answer}</p>}
+        {submission.feedback && <p className="whitespace-pre-wrap wrap-anywhere">{submission.feedback}</p>}
+        {submission.answer && <p className="whitespace-pre-wrap wrap-anywhere">{submission.answer}</p>}
         {submission.link && (
           <a href={submission.link} target="_blank" rel="noreferrer" className="underline">
             Submitted link
@@ -238,7 +238,7 @@ function GradeWork({
   }
   return (
     <li className="space-y-2 rounded-lg border p-3 text-sm">
-      <p className="font-semibold">
+      <p className="font-semibold wrap-anywhere">
         {work.student_name}{" "}
         <span className="font-normal text-muted-foreground">
           · {formatWhen(work.submitted_at)}
@@ -350,9 +350,9 @@ function AssignmentRow({
       open={expanded}
       onToggle={(event) => setExpanded(event.currentTarget.open)}
     >
-      <summary className="cursor-pointer">
+      <summary className="cursor-pointer wrap-anywhere">
         <span className="font-semibold">{assignment.title}</span>
-        <span className="ml-2 text-sm text-muted-foreground">
+        <span className="mt-1 block text-sm text-muted-foreground sm:mt-0 sm:ml-2 sm:inline">
           {assignment.points} points
           {assignment.due_at ? ` · Due ${formatWhen(assignment.due_at)}` : ""}
           {manages

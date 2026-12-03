@@ -161,7 +161,7 @@ function ClassDetail() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start gap-3">
-        <div>
+        <div className="min-w-0">
           {klass.classroom_id && (
             <Link
               to="/classrooms/$id"
@@ -171,7 +171,7 @@ function ClassDetail() {
               Back to classroom
             </Link>
           )}
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground wrap-anywhere">
             {klass.subject}
           </p>
           <h1 className="mt-1 text-3xl font-bold tracking-tight wrap-anywhere">{klass.title}</h1>
@@ -213,7 +213,7 @@ function ClassDetail() {
       <div className="grid gap-5 lg:grid-cols-3">
         <section className={`rounded-2xl border bg-card p-5 ${recap ? "lg:col-span-3" : "lg:col-span-2"}`}>
           <h2 className="text-lg font-bold tracking-tight">About this class</h2>
-          <p className="mt-2 text-sm leading-relaxed">
+          <p className="mt-2 text-sm leading-relaxed wrap-anywhere">
             {klass.description || "No description provided."}
           </p>
           <dl className="mt-5 grid gap-4 sm:grid-cols-3">

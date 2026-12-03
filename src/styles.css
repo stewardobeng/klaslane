@@ -10,6 +10,7 @@
 @import "tw-animate-css";
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant compact-landscape (@media (orientation: landscape) and (34rem <= width < 48rem) and (max-height: 28rem));
 
 /*
  * Design system definition.

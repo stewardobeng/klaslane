@@ -1315,7 +1315,7 @@ function RoomPage() {
         <div className="mx-auto grid w-full max-w-6xl flex-1 content-center px-4 py-10 sm:px-8">
           <section className="mx-auto w-full max-w-lg overflow-hidden rounded-xl border bg-card">
             <div className="border-b bg-muted px-5 py-4 sm:px-8">
-              <p className="text-sm font-medium text-primary">{klass?.title ?? "Live class"}</p>
+              <p className="text-sm font-medium text-primary wrap-anywhere">{klass?.title ?? "Live class"}</p>
             </div>
             <div className="px-5 pt-8 pb-6 sm:px-8 sm:pt-10">
               <h1 className="text-[clamp(2rem,5vw,3.35rem)] leading-tight font-bold tracking-[-0.045em] wrap-anywhere">
@@ -1623,7 +1623,7 @@ function RoomPage() {
       />
       <header hidden={immersive} className="shrink-0 border-b bg-card">
         <div
-          className={`h-16 items-center px-3 sm:px-5 ${showHeaderVideos ? "grid grid-cols-[minmax(0,1fr)_minmax(0,min(44rem,calc(100vw-12rem)))_minmax(0,1fr)] gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,min(44rem,calc(100vw-18rem)))_minmax(0,1fr)] sm:gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,min(44rem,calc(100vw-29rem)))_minmax(0,1fr)]" : "flex gap-3 sm:gap-4"}`}
+          className={`h-16 items-center px-3 sm:px-5 compact-landscape:h-12 ${showHeaderVideos ? "grid grid-cols-[minmax(0,1fr)_minmax(0,min(44rem,calc(100vw-12rem)))_minmax(0,1fr)] gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,min(44rem,calc(100vw-18rem)))_minmax(0,1fr)] sm:gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,min(44rem,calc(100vw-29rem)))_minmax(0,1fr)]" : "flex gap-3 sm:gap-4"}`}
         >
           <div
             className={`flex min-w-0 flex-1 items-center ${showHeaderVideos ? "gap-2 lg:gap-3" : "gap-3 sm:gap-4"}`}
@@ -1699,7 +1699,7 @@ function RoomPage() {
       )}
 
       <div
-        className={`relative flex min-h-0 flex-1 flex-col ${immersive ? "" : "gap-2 p-2 sm:gap-3 sm:p-3 md:flex-row"}`}
+        className={`relative flex min-h-0 flex-1 flex-col ${immersive ? "" : "gap-2 p-2 sm:gap-3 sm:p-3 md:flex-row compact-landscape:flex-row"}`}
       >
         <section
           className="relative min-h-0 min-w-0 flex-1"
@@ -1834,7 +1834,7 @@ function RoomPage() {
           <aside
             id="room-panel"
             aria-label={panel === "tools" ? "Notes" : panel === "people" ? "People" : "Class chat"}
-            className={`z-30 flex min-h-0 shrink-0 flex-col overflow-hidden border border-border bg-card ${immersive ? "absolute top-0 right-0 bottom-[4.5rem] w-[min(22rem,58%)] rounded-l-xl shadow-lg" : `rounded-2xl md:static md:h-auto md:w-72 lg:w-80 ${panel === "people" ? "h-[min(38%,14rem)]" : "absolute inset-x-2 bottom-0 h-[min(78%,26rem)] shadow-lg md:shadow-none"}`}`}
+            className={`z-30 flex min-h-0 shrink-0 flex-col overflow-hidden border border-border bg-card ${immersive ? "absolute top-0 right-0 bottom-[4.5rem] w-[min(22rem,58%)] rounded-l-xl shadow-lg" : `rounded-2xl md:static md:h-auto md:w-72 lg:w-80 compact-landscape:static compact-landscape:h-auto compact-landscape:w-[38%] ${panel === "people" ? "h-[min(38%,14rem)]" : "absolute inset-x-2 bottom-0 h-[min(78%,26rem)] shadow-lg md:shadow-none compact-landscape:shadow-none"}`}`}
           >
             <div className="flex h-14 shrink-0 items-center gap-2.5 border-b border-border px-4">
               {panel === "chat" && <MessageSquare className="size-4 text-primary" />}
@@ -1933,7 +1933,7 @@ function RoomPage() {
                   <Button
                     type="button"
                     variant="secondary"
-                    className="mb-3 w-full justify-start rounded-xl"
+                    className="mb-3 h-auto min-h-10 w-full flex-wrap justify-between gap-y-1 rounded-xl py-2 whitespace-normal"
                     onClick={async () => {
                       try {
                         await navigator.clipboard.writeText(klass.join_code);
@@ -1943,8 +1943,10 @@ function RoomPage() {
                       }
                     }}
                   >
-                    <Copy className="size-4" /> Copy room code{" "}
-                    <span className="ml-auto font-mono text-xs">{klass.join_code}</span>
+                    <span className="inline-flex items-center gap-2 text-left">
+                      <Copy className="size-4 shrink-0" /> Copy room code
+                    </span>
+                    <span className="min-w-0 font-mono text-xs wrap-anywhere">{klass.join_code}</span>
                   </Button>
                 )}
                 {mediaHost && klass && (
@@ -1975,7 +1977,7 @@ function RoomPage() {
                         type="button"
                         variant="outline"
                         disabled={!connected || moderatingMedia}
-                        className="mb-3 w-full justify-start rounded-xl"
+                        className="mb-3 h-auto min-h-10 w-full justify-start rounded-xl py-2 text-left whitespace-normal"
                       >
                         <MicOff className="size-4" /> Student media controls
                       </Button>
@@ -2233,7 +2235,7 @@ function RoomPage() {
                       <Button
                         type="button"
                         variant="outline"
-                        className="mt-2 w-full justify-start rounded-xl"
+                        className="mt-2 h-auto min-h-10 w-full justify-start rounded-xl py-2 text-left whitespace-normal"
                         disabled={!connected}
                         onClick={() =>
                           void api
@@ -2557,7 +2559,7 @@ function TaskCard({
   }
   return (
     <div className="mt-2 rounded-lg bg-muted p-3">
-      <p className="text-sm font-medium">{task.title}</p>
+      <p className="text-sm font-medium wrap-anywhere">{task.title}</p>
       {task.kind !== "file" && (
         <div className="mt-2 space-y-1">
           {task.options.map((opt, i) => (

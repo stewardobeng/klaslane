@@ -365,7 +365,7 @@ export function RoomSettings({
           <Settings className="size-5" />
         </button>
       </DialogTrigger>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-[39rem] gap-0 overflow-y-auto rounded-2xl p-0">
+      <DialogContent className="max-w-[39rem] gap-0 rounded-2xl p-0 sm:p-0">
         <div className="border-b px-5 py-4 pr-12 sm:px-6">
           <DialogTitle className="text-xl">Settings</DialogTitle>
           <DialogDescription className="mt-1.5">

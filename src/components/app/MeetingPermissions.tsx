@@ -51,10 +51,10 @@ export function MeetingPermissions({ classrooms = [] }: { classrooms?: Classroom
               onChange={(e) => setMinutes(e.target.value)}
             />
           </label>
-          <label className="grid gap-1 text-sm">
+          <label className="grid min-w-0 gap-1 text-sm">
             Send request to
             <select
-              className="h-10 rounded-md border bg-background px-2"
+              className="h-10 w-full min-w-0 rounded-md border bg-background px-2"
               value={reviewer}
               onChange={(e) => setReviewer(e.target.value)}
             >
@@ -92,7 +92,7 @@ export function MeetingPermissions({ classrooms = [] }: { classrooms?: Classroom
             className="flex flex-wrap items-center gap-2 rounded-lg border p-2 text-sm"
             key={row.id}
           >
-            <span className="mr-auto">
+            <span className="mr-auto min-w-0 wrap-anywhere">
               {row.student} · {row.classroom ?? "Administrator"} · {row.duration_min} min ·{" "}
               {row.state === "used" ? "In use" : row.state}
               {row.state === "used" && row.expires_at

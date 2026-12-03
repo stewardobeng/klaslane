@@ -563,7 +563,7 @@ export function RoomStage({
       if (!open) setFocusedTrack(undefined);
     }}>
       <DialogContent
-        className="left-0 top-0 flex h-dvh w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 rounded-none border-0 p-0 sm:rounded-none"
+        className="left-0 top-0 flex h-dvh max-h-none w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none border-0 p-0 sm:p-0"
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           focusButton.current?.focus();

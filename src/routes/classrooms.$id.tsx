@@ -261,7 +261,7 @@ function ClassroomPage() {
           aria-label="Classroom sections"
           className="min-w-0 rounded-xl border bg-card p-2 lg:sticky lg:top-6"
         >
-          <ul className="flex flex-wrap gap-1 lg:flex-col">
+          <ul className="grid grid-cols-2 gap-1 sm:flex sm:flex-wrap lg:flex-col">
             {sections.map(({ id: section, label, icon: Icon }) => (
               <li key={section}>
                 <Link
@@ -269,7 +269,7 @@ function ClassroomPage() {
                   params={{ id }}
                   search={{ section }}
                   aria-current={activeSection === section ? "page" : undefined}
-                  className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${activeSection === section ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}
+                  className={`flex h-full min-h-11 items-center gap-2 rounded-lg px-2 py-2 text-sm leading-snug font-medium transition-colors sm:px-3 lg:min-h-9 ${activeSection === section ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}
                 >
                   <Icon className="size-4 shrink-0" aria-hidden="true" />
                   {label}
@@ -282,14 +282,14 @@ function ClassroomPage() {
           <header className="space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="min-w-0">
-                <p className="text-sm text-muted-foreground">
+                <p className="text-sm text-muted-foreground wrap-anywhere">
                   {classroom.subject} · {classroom.teacher}
                 </p>
                 <h1 className="mt-1 text-3xl leading-tight font-bold tracking-[-0.045em] wrap-anywhere sm:text-[2.65rem]">
                   {classroom.title}
                 </h1>
                 {classroom.description && (
-                  <p className="mt-3 max-w-2xl text-muted-foreground">{classroom.description}</p>
+                  <p className="mt-3 max-w-2xl text-muted-foreground wrap-anywhere">{classroom.description}</p>
                 )}
               </div>
               {classroom.can_edit && (

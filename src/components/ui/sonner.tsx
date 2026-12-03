@@ -10,6 +10,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
         classNames: {
           toast:
             "group toast group-[.toaster]:bg-card group-[.toaster]:text-foreground group-[.toaster]:border-border group-[.toaster]:shadow-lg",
+          content: "min-w-0 wrap-anywhere",
           success: "border-primary! bg-primary! text-primary-foreground!",
           error: "border-destructive! bg-destructive! text-destructive-foreground!",
           warning: "border-warning! bg-warning! text-white!",

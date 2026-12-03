@@ -88,9 +88,9 @@ export function ClassroomResourceRow({ classroomId, resource, userId }: {
     : null;
 
   return (
-    <li className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 sm:px-5">
+    <li className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:px-5">
       <Dialog open={open} onOpenChange={setOpen}>
-        <div className="flex min-w-0 flex-1 items-start gap-3">
+        <div className="flex min-w-0 items-start gap-3 sm:flex-1">
           <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           <div className="min-w-0">
             <DialogTrigger asChild>
@@ -103,17 +103,20 @@ export function ClassroomResourceRow({ classroomId, resource, userId }: {
             </p>
           </div>
         </div>
-        {(link || snippet) && (
-          <Button type="button" size="sm" variant="outline" aria-label={`Copy ${resource.title}`} onClick={() => void copy()}>
-            <Copy /> {copyLabel}
+        <div className="flex flex-wrap items-center gap-2 border-t pt-2 sm:shrink-0 sm:border-0 sm:pt-0">
+          {(link || snippet) && (
+            <Button type="button" size="sm" variant="outline" className="max-sm:h-11"
+              aria-label={`Copy ${resource.title}`} onClick={() => void copy()}>
+              <Copy /> {copyLabel}
+            </Button>
+          )}
+          <Button size="sm" variant="ghost" className="max-sm:h-11" asChild>
+            <a href={destination} {...(link ? { target: "_blank", rel: "noreferrer" } : {})}
+              aria-label={link ? `Open ${resource.title}` : snippet ? `Download ${resource.title} as a text file` : `Download ${resource.title}`}>
+              <DestinationIcon /> {link ? "Open" : snippet ? ".txt" : "Download"}
+            </a>
           </Button>
-        )}
-        <Button size="sm" variant="ghost" asChild>
-          <a href={destination} {...(link ? { target: "_blank", rel: "noreferrer" } : {})}
-            aria-label={link ? `Open ${resource.title}` : snippet ? `Download ${resource.title} as a text file` : `Download ${resource.title}`}>
-            <DestinationIcon /> {link ? "Open" : snippet ? ".txt" : "Download"}
-          </a>
-        </Button>
+        </div>
         <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle className="wrap-anywhere">{resource.title}</DialogTitle>
