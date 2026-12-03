@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
+import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
-import { api, formatWhen } from "@/lib/api";
+import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -9,28 +10,8 @@ import { PasswordInput } from "@/components/ui/password-input";
 
 export function OnboardingSettings() {
   const cache = useQueryClient();
-  const codes = useQuery({ queryKey: ["instructor-codes"], queryFn: api.instructorCodes });
   const smtp = useQuery({ queryKey: ["smtp-settings"], queryFn: api.smtp });
-  const [issued, setIssued] = useState<Awaited<ReturnType<typeof api.issueInstructorCode>> | null>(
-    null,
-  );
-  const [issuing, setIssuing] = useState(false);
   const [mailBusy, setMailBusy] = useState(false);
-
-  async function issue(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (issuing) return;
-    const form = new FormData(event.currentTarget);
-    setIssuing(true);
-    try {
-      setIssued(await api.issueInstructorCode(String(form.get("email") ?? "").trim()));
-      void cache.invalidateQueries({ queryKey: ["instructor-codes"] });
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not issue an instructor code.");
-    } finally {
-      setIssuing(false);
-    }
-  }
 
   async function saveMail(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -77,56 +58,12 @@ export function OnboardingSettings() {
   const mail = smtp.data;
   return (
     <div className="grid items-start gap-5 xl:grid-cols-2">
-      <section className="space-y-4 rounded-xl border bg-card p-4 sm:p-5">
+      <section className="space-y-3 rounded-xl border bg-card p-4 sm:p-5">
         <h2 className="text-lg font-bold">Instructor authorization</h2>
-        <form onSubmit={(event) => void issue(event)} className="flex flex-wrap items-end gap-2">
-          <div className="min-w-0 flex-1 space-y-2">
-            <Label htmlFor="instructor-email">Instructor email</Label>
-            <Input id="instructor-email" name="email" type="email" required />
-          </div>
-          <Button type="submit" disabled={issuing}>
-            Generate code
-          </Button>
-        </form>
-        {issued && (
-          <div className="space-y-2 rounded-lg border p-3" role="status">
-            <p className="text-sm">
-              Single-use code for {issued.email}. Copy it now and share it with the instructor.
-            </p>
-            <code className="block wrap-anywhere">{issued.code}</code>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() =>
-                void navigator.clipboard
-                  .writeText(issued.code)
-                  .then(() => toast.success("Code copied"))
-                  .catch(() => toast.error("Could not copy the code."))
-              }
-            >
-              Copy code
-            </Button>
-          </div>
-        )}
-        {codes.error && (
-          <p role="alert" className="text-sm text-destructive">
-            Could not load instructor codes.
-          </p>
-        )}
-        <ul className="max-h-64 divide-y overflow-auto text-sm">
-          {codes.data?.map((row) => (
-            <li key={row.email} className="flex flex-wrap justify-between gap-2 py-2">
-              <span className="wrap-anywhere">{row.email}</span>
-              <span className="text-muted-foreground">
-                {row.used_at
-                  ? "Used"
-                  : Date.parse(row.expires_at) <= Date.now()
-                    ? "Expired"
-                    : `Expires ${formatWhen(row.expires_at)}`}
-              </span>
-            </li>
-          ))}
-        </ul>
+        <p className="text-sm text-muted-foreground">Generate registration codes in the school that the instructor will join.</p>
+        <Button asChild variant="outline">
+          <Link to="/dashboard" search={{ view: "schools" }}>Open Schools</Link>
+        </Button>
       </section>
       <section className="space-y-4 rounded-xl border bg-card p-4 sm:p-5">
         <h2 className="text-lg font-bold">SMTP email settings</h2>

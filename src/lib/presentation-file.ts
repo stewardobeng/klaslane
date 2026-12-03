@@ -1,4 +1,4 @@
-import type { PDFDocumentProxy } from "pdfjs-dist";
+import { loadPdfTask } from "@/lib/pdf-document";
 import { presentationResolution } from "@/lib/presentation-quality";
 import { API_BASE } from "@/lib/api";
 import { openMediaPresentation, type MediaPresentation } from "@/lib/presentation-media";
@@ -73,16 +73,7 @@ export async function openFilePresentation(
 
   const data = /\.pdf$/i.test(file.name) ? await file.arrayBuffer() : await convertDeck(file);
   signal.throwIfAborted();
-  const [{ getDocument, GlobalWorkerOptions }, worker] = await Promise.all([
-    import("pdfjs-dist"),
-    import("pdfjs-dist/build/pdf.worker.min.mjs?url"),
-  ]);
-  GlobalWorkerOptions.workerSrc = worker.default;
-  const pdf: PDFDocumentProxy = await getDocument({
-    data,
-    isEvalSupported: false,
-    stopAtErrors: true,
-  }).promise;
+  const pdf = await (await loadPdfTask({ data })).promise;
 
   const { width: longEdge, height: shortEdge } = presentationResolution;
   let width = longEdge;

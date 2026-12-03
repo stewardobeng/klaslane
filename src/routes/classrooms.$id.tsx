@@ -1,6 +1,7 @@
 import { PrivateNotes } from "@/components/app/PrivateNotes";
 import { ClassroomAssignments } from "@/components/app/ClassroomAssignments";
 import { ClassroomAttendance } from "@/components/app/AttendanceReport";
+import { ClassroomResourceRow } from "@/components/app/ClassroomResources";
 import { MobileActions } from "@/components/app/MobileActions";
 import {
   DropdownMenu,
@@ -15,8 +16,6 @@ import {
   ClipboardCheck,
   ClipboardList,
   Copy,
-  Download,
-  ExternalLink,
   FolderOpen,
   NotebookPen,
   MoreHorizontal,
@@ -39,7 +38,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
-import { api, API_BASE, formatBytes, formatWhen, type Klass } from "@/lib/api";
+import { api, formatWhen, type Klass } from "@/lib/api";
 import { useSession } from "@/lib/session";
 import { openLobbyInTab, openSessionTab } from "@/lib/session-tab";
 
@@ -84,7 +83,7 @@ function ClassroomPage() {
   const [dialog, setDialog] = useState<"session" | "resource" | "edit" | "edit-session" | null>(
     null,
   );
-  const [resourceKind, setResourceKind] = useState<"link" | "file">("link");
+  const [resourceKind, setResourceKind] = useState<"link" | "file" | "text">("link");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [pendingDecision, setPendingDecision] = useState<string | null>(null);
@@ -244,6 +243,7 @@ function ClassroomPage() {
   }
   const { classroom, sessions, resources, members } = detail.data;
   const manages = classroom.membership === "host";
+  const canStartSessions = manages && !classroom.requires_school;
 
   const sections = classroomSections.filter((section) => manages || !section.management);
   const desiredSection =
@@ -344,19 +344,24 @@ function ClassroomPage() {
                 <h2 id="sessions-heading" className="text-lg font-bold tracking-tight">
                   Live sessions
                 </h2>
-                {manages && (
+                {canStartSessions && (
                   <Button type="button" onClick={() => openDialog("session")}>
                     <Video /> Start a session
                   </Button>
                 )}
               </div>
+              {manages && classroom.requires_school && (
+                <p className="border-b px-4 py-3 text-sm text-muted-foreground sm:px-5">
+                  Ask a platform administrator to assign this classroom to a school before starting sessions.
+                </p>
+              )}
               {sessions.length === 0 ? (
                 <p className="p-5 text-sm text-muted-foreground">There are no sessions yet.</p>
               ) : (
                 <ul className="divide-y">
                   {sessions.map((session) => {
                     const canJoin =
-                      session.status === "live" || (manages && session.status === "scheduled");
+                      session.status === "live" || (canStartSessions && session.status === "scheduled");
                     return (
                       <li
                         key={session.id}
@@ -405,7 +410,7 @@ function ClassroomPage() {
                               </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end">
-                              {session.status === "ended" && (
+                              {session.status === "ended" && canStartSessions && (
                                 <DropdownMenuItem onSelect={() => void restartSession(session)}>
                                   Restart session
                                 </DropdownMenuItem>
@@ -473,35 +478,7 @@ function ClassroomPage() {
               ) : (
                 <ul className="divide-y">
                   {resources.map((resource) => (
-                    <li key={resource.id} className="flex items-center gap-3 px-4 py-3 sm:px-5">
-                      <div className="min-w-0 flex-1">
-                        <p className="font-semibold wrap-anywhere">{resource.title}</p>
-                        {resource.file_name && (
-                          <p className="truncate text-xs text-muted-foreground">
-                            {resource.file_name} · {formatBytes(resource.size_bytes)}
-                          </p>
-                        )}
-                      </div>
-                      <Button variant="ghost" size="sm" asChild>
-                        {resource.url ? (
-                          <a
-                            href={resource.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            aria-label={`Open ${resource.title}`}
-                          >
-                            <ExternalLink /> Open
-                          </a>
-                        ) : (
-                          <a
-                            href={`${API_BASE}/classrooms/${id}/resources/${resource.id}/file`}
-                            aria-label={`Download ${resource.title}`}
-                          >
-                            <Download /> Download
-                          </a>
-                        )}
-                      </Button>
-                    </li>
+                    <ClassroomResourceRow key={resource.id} classroomId={id} resource={resource} userId={user?.id} />
                   ))}
                 </ul>
               )}
@@ -736,12 +713,11 @@ function ClassroomPage() {
                       id="resource-kind"
                       className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
                       value={resourceKind}
-                      onChange={(event) =>
-                        setResourceKind(event.target.value === "file" ? "file" : "link")
-                      }
+                      onChange={(event) => setResourceKind(event.target.value as typeof resourceKind)}
                     >
                       <option value="link">Web link</option>
                       <option value="file">Upload file</option>
+                      <option value="text">Text snippet</option>
                     </select>
                   </div>
                   {resourceKind === "link" ? (
@@ -755,10 +731,26 @@ function ClassroomPage() {
                         placeholder="https://"
                       />
                     </div>
-                  ) : (
+                  ) : resourceKind === "file" ? (
                     <div className="space-y-2">
                       <Label htmlFor="resource-file">File</Label>
                       <Input id="resource-file" name="file" type="file" required />
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <Label htmlFor="resource-text">Text to share</Label>
+                      <Textarea
+                        id="resource-text"
+                        name="text_content"
+                        className="min-h-52 resize-y font-mono leading-relaxed"
+                        placeholder="Paste your text here…"
+                        aria-describedby="resource-text-help"
+                        maxLength={100_000}
+                        required
+                      />
+                      <p id="resource-text-help" className="text-xs text-muted-foreground">
+                        Up to 100,000 characters. Members can copy it or download a .txt file.
+                      </p>
                     </div>
                   )}
                 </>

@@ -143,7 +143,7 @@ function Register() {
           />
           <p className="text-xs text-muted-foreground">
             {form.role === "instructor"
-              ? "Ask a Klaslane administrator for a code issued to your email address."
+              ? "Ask your school administrator for a code issued to this email. You’ll join that school when you register."
               : "Ask your instructor for the classroom code. They’ll review your enrollment request."}
           </p>
         </div>

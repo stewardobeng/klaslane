@@ -1,24 +1,15 @@
-"""Administrator controls for instructor enrollment and encrypted SMTP settings."""
-import secrets
-from datetime import timedelta
+"""Administrator controls for encrypted SMTP settings."""
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, EmailStr, Field, SecretStr
-from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert
 
 from ..deps import AdminUser, DbSession, audit
 from ..email_delivery import deliver
-from ..models import InstructorAuthorization, SmtpSettings, User, utcnow
-from ..security import hash_refresh
+from ..models import SmtpSettings
 from ..two_factor import encrypt_secret
 
 router = APIRouter(prefix="/admin", tags=["admin"])
-
-
-class TeacherEmail(BaseModel):
-    email: EmailStr
 
 
 class SmtpInput(BaseModel):
@@ -28,34 +19,7 @@ class SmtpInput(BaseModel):
     username: str = Field(default="", max_length=320)
     password: SecretStr | None = Field(default=None, max_length=1000)
     from_email: EmailStr
-    from_name: str = Field(default="Chalkline", max_length=120, pattern=r"^[^\r\n]*$")
-
-
-@router.get("/instructor-codes")
-def instructor_codes(user: AdminUser, db: DbSession):
-    return [
-        {"email": row.email, "expires_at": row.expires_at, "used_at": row.used_at}
-        for row in db.scalars(select(InstructorAuthorization).order_by(InstructorAuthorization.expires_at.desc()))
-    ]
-
-
-@router.post("/instructor-codes", status_code=201)
-def issue_code(payload: TeacherEmail, user: AdminUser, db: DbSession):
-    email = payload.email.lower()
-    if db.scalar(select(User.id).where(User.email == email)):
-        raise HTTPException(409, "An account already uses this email.")
-    code = secrets.token_urlsafe(24)
-    expires = utcnow() + timedelta(days=14)
-    write = insert(InstructorAuthorization).values(email=email, token_hash=hash_refresh(code), expires_at=expires)
-    updated = db.execute(write.on_conflict_do_update(
-        index_elements=["email"], set_={"token_hash": write.excluded.token_hash, "expires_at": expires},
-        where=InstructorAuthorization.used_at.is_(None),
-    ).returning(InstructorAuthorization.email)).scalar()
-    if not updated:
-        raise HTTPException(409, "This instructor has already used their authorization.")
-    audit(db, "instructor.authorization_issued", actor_id=user.id, email=email)
-    db.commit()
-    return {"email": email, "code": code, "expires_at": expires}
+    from_name: str = Field(default="Klaslane", max_length=120, pattern=r"^[^\r\n]*$")
 
 
 def _smtp_public(row):
@@ -93,6 +57,6 @@ def test_smtp(user: AdminUser, db: DbSession):
     if not row:
         raise HTTPException(409, "Save your SMTP settings first.")
     try:
-        deliver(row, user.email, "Chalkline SMTP test", "Chalkline can send email using this SMTP configuration.")
+        deliver(row, user.email, "Klaslane SMTP test", "Klaslane can send email using this SMTP configuration.")
     except Exception:
         raise HTTPException(502, "The SMTP test failed. Check the server, port, encryption and credentials.") from None

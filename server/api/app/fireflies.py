@@ -16,7 +16,7 @@ from sqlalchemy import select, text
 
 from .config import settings
 from .db import SessionLocal, engine
-from .livekit_connection import class_connection, encrypt_credentials, _cipher, _recording_storage_client
+from .livekit_connection import recording_connection, encrypt_credentials, _cipher, _recording_storage_client
 from .models import Class, FirefliesJob, FirefliesKey, Recording, RecordingStatus, utcnow
 
 API = "https://api.fireflies.ai/graphql"
@@ -73,9 +73,9 @@ def unlock(value: str) -> dict:
     return json.loads(_cipher().decrypt(value.encode()))
 
 
-def extract_audio(rec: Recording, klass: Class, directory: Path) -> Path:
+def extract_audio(db, rec: Recording, klass: Class, directory: Path) -> Path:
     if rec.object_key:
-        storage = class_connection(klass).storage
+        storage = recording_connection(db, rec, klass).storage
         if not storage:
             raise ValueError("Recording storage is unavailable")
         source = directory / "source"
@@ -150,7 +150,7 @@ def process(db, job: FirefliesJob):
     if job.state in ("queued", "uploading"):
         klass = db.get(Class, rec.class_id)
         with tempfile.TemporaryDirectory(prefix="chalkline-fireflies-") as path:
-            audio = extract_audio(rec, klass, Path(path))
+            audio = extract_audio(db, rec, klass, Path(path))
             if job.state == "queued":
                 key = select_upload(db, job, audio, klass.title)
                 if key is None:

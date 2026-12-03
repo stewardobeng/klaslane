@@ -23,8 +23,10 @@ class Usage:
     reserved: int
 
 
-async def inspect_pool(db: Session, *, enabled_only: bool = False) -> list[Usage]:
+async def inspect_pool(db: Session, *, enabled_only: bool = False, include_recorders: bool = False) -> list[Usage]:
     query = select(LiveKitProvider).order_by(LiveKitProvider.name)
+    if not include_recorders:
+        query = query.where(LiveKitProvider.recording_only.is_(False))
     if enabled_only:
         query = query.where(LiveKitProvider.enabled)
     providers = db.scalars(query).all()

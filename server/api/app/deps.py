@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .db import get_db
-from .models import AuditEvent, Class, ClassParticipant, Classroom, ClassroomMembership, ClassStatus, Invitation, ParticipantRole, ParticipantStatus, RefreshToken, User, UserRole, utcnow
+from .models import AuditEvent, Class, ClassParticipant, Classroom, ClassroomMembership, ClassStatus, Invitation, ParticipantRole, ParticipantStatus, RefreshToken, SchoolMember, User, UserRole, utcnow
 from .student_enrollment import ENROLLMENT_REQUIRED, enrollment_blocked
 from .security import constant_time_eq, decode_token
 
@@ -113,6 +113,22 @@ def can_manage(user: User, klass: Class) -> bool:
 def classroom_status(db: Session, classroom_id: uuid.UUID, user_id: uuid.UUID) -> str | None:
     member = db.get(ClassroomMembership, (classroom_id, user_id))
     return member.status if member else None
+
+
+def classroom_needs_school(db: Session, classroom: Classroom | None, owner: User) -> bool:
+    return owner.role == UserRole.instructor and (
+        not classroom or not classroom.school_id or not db.get(SchoolMember, (classroom.school_id, owner.id))
+    )
+
+
+def require_school_for_session(db: Session, klass: Class) -> None:
+    if klass.is_meeting:
+        return
+    owner = db.get(User, klass.host_id)
+    if owner and owner.role == UserRole.instructor:
+        classroom = db.get(Classroom, klass.classroom_id, with_for_update={"read": True}) if klass.classroom_id else None
+        if classroom_needs_school(db, classroom, owner):
+            raise HTTPException(409, "An administrator must assign this class's classroom to a school before it can run")
 
 
 def get_classroom(db: Session, classroom_id: uuid.UUID, user: User, *, manage: bool = False) -> Classroom:

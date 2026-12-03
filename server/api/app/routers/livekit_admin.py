@@ -5,13 +5,14 @@ import uuid
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, SecretStr
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from .. import livekit_svc
 from ..deps import AdminUser, DbSession, audit
 from ..livekit_connection import LOCAL_ID, connection_for, encrypt_credentials, read_credentials, secure_origin
 from ..livekit_pool import inspect_pool
-from ..models import LiveKitProvider
+from ..models import Class, Classroom, ClassStatus, LiveKitProvider, User
 
 router = APIRouter(prefix="/admin/livekit", tags=["admin"])
 
@@ -35,6 +36,7 @@ class ProviderIn(ProviderLimits):
     api_key: SecretStr
     api_secret: SecretStr
     storage: StorageIn | None = None
+    recording_only: bool = False
 
 
 class ProviderUpdate(ProviderLimits):
@@ -42,6 +44,11 @@ class ProviderUpdate(ProviderLimits):
     storage: StorageIn | None = None
     api_key: SecretStr | None = None
     api_secret: SecretStr | None = None
+    recording_default: bool | None = None
+
+
+class RecordingAssignment(BaseModel):
+    provider_id: uuid.UUID | None
 
 
 def validate_limits(payload: ProviderLimits) -> str:
@@ -87,6 +94,8 @@ def public_provider(provider: LiveKitProvider) -> dict:
         "capacity": provider.capacity,
         "room_limit": provider.room_limit,
         "enabled": provider.enabled,
+        "recording_only": provider.recording_only,
+        "recording_default": provider.recording_default,
         "recording_configured": local or bool(read_credentials(provider).get("storage")),
         "webhook_path": None if local else f"/api/v1/webhooks/livekit/{provider.id}",
     }
@@ -102,7 +111,7 @@ async def providers(user: AdminUser, db: DbSession):
             "reserved": entry.reserved,
             "rooms": len(entry.rooms or []),
         }
-        for entry in await inspect_pool(db)
+        for entry in await inspect_pool(db, include_recorders=True)
     ]
 
 
@@ -118,9 +127,11 @@ async def add_provider(payload: ProviderIn, user: AdminUser, db: DbSession):
         raise HTTPException(status_code=422, detail=str(error)) from None
     if url == connection_for().public_url.rstrip("/"):
         raise HTTPException(status_code=409, detail="This is the built-in LiveKit server")
+    if payload.recording_only and (not url.endswith(".livekit.cloud") or not payload.storage):
+        raise HTTPException(422, "Use a LiveKit Cloud project URL and configure private recording storage")
     provider = LiveKitProvider(
         name=name, url=url, credentials=encrypt_credentials(keys),
-        capacity=payload.capacity, room_limit=payload.room_limit, enabled=False,
+        capacity=payload.capacity, room_limit=payload.room_limit, enabled=False, recording_only=payload.recording_only,
     )
     await test_connection(provider)
     db.add(provider)
@@ -164,6 +175,51 @@ async def update_provider(provider_id: uuid.UUID, payload: ProviderUpdate, user:
     provider.capacity = payload.capacity
     provider.room_limit = payload.room_limit
     provider.enabled = payload.enabled
+    if payload.recording_default is not None:
+        db.execute(text("SELECT pg_advisory_xact_lock(78146024)"))
+        if payload.recording_default:
+            if not provider.recording_only or not provider.enabled:
+                raise HTTPException(422, "Enable the recording-only profile before making it the default")
+            db.execute(update(LiveKitProvider).where(
+                LiveKitProvider.id != provider.id, LiveKitProvider.recording_default,
+            ).values(recording_default=False))
+        provider.recording_default = payload.recording_default
+    elif provider.recording_default and not provider.enabled:
+        raise HTTPException(422, "Clear the recording default before disabling this profile")
     audit(db, "livekit.provider.updated", actor_id=user.id, provider_id=str(provider.id), enabled=provider.enabled)
     db.commit()
     return public_provider(provider)
+
+
+@router.get("/recording-assignments")
+def recording_assignments(user: AdminUser, db: DbSession):
+    classrooms = db.execute(select(Classroom, User.name).join(User, User.id == Classroom.host_id)
+                            .order_by(Classroom.title, Classroom.id))
+    sessions = db.execute(select(Class, User.name).join(User, User.id == Class.host_id)
+                          .where(Class.status.in_((ClassStatus.scheduled, ClassStatus.live)))
+                          .order_by(Class.start_at.desc(), Class.id))
+    return {
+        "classrooms": [{"id": row.id, "title": row.title, "host": name, "provider_id": row.recording_provider_id}
+                       for row, name in classrooms],
+        "sessions": [{"id": row.id, "title": row.title, "host": name, "provider_id": row.recording_provider_id,
+                      "classroom_id": row.classroom_id, "start_at": row.start_at} for row, name in sessions],
+    }
+
+
+@router.put("/recording-assignments/{scope}/{target_id}", status_code=204)
+def assign_recorder(scope: str, target_id: uuid.UUID, payload: RecordingAssignment, user: AdminUser, db: DbSession):
+    model = {"classroom": Classroom, "session": Class}.get(scope)
+    target = db.get(model, target_id, with_for_update=True) if model else None
+    if target is None or (scope == "session" and target.status not in (ClassStatus.scheduled, ClassStatus.live)):
+        raise HTTPException(404, "Classroom or open session not found")
+    if payload.provider_id:
+        if scope == "session" and target.classroom_id and not db.get(Classroom, target.classroom_id).recording_provider_id:
+            raise HTTPException(422, "Link a cloud recording profile to the classroom before overriding a session")
+        provider = db.get(LiveKitProvider, payload.provider_id)
+        if not provider or not provider.recording_only or not provider.enabled:
+            raise HTTPException(422, "Choose an enabled recording-only profile")
+    target.recording_provider_id = payload.provider_id
+    audit(db, "livekit.recording_profile_assigned", actor_id=user.id,
+          class_id=target_id if scope == "session" else None,
+          scope=scope, target_id=str(target_id), provider_id=str(payload.provider_id) if payload.provider_id else None)
+    db.commit()

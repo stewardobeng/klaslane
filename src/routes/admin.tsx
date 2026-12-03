@@ -1,6 +1,7 @@
 import { OnboardingSettings } from "@/components/app/OnboardingSettings";
 import { MeetingPermissions } from "@/components/app/MeetingPermissions";
 import { createFileRoute } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Activity, BookOpen, ChevronDown, Users } from "lucide-react";
 import { AdminRecordings, SystemUsageCards } from "@/components/app/AdminRecordings";
@@ -10,7 +11,7 @@ import { AppShell, RequireUser, StatusPill } from "@/components/app/AppShell";
 import { FirefliesKeys } from "@/components/app/FirefliesKeys";
 import { LiveKitProviders } from "@/components/app/LiveKitProviders";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api, formatWhen, type Klass, type User } from "@/lib/api";
+import { accountRoleLabel, api, formatWhen, type Klass } from "@/lib/api";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useSession } from "@/lib/session";
 
@@ -29,34 +30,38 @@ function Admin() {
   const compact = useIsMobile();
   const { user } = useSession();
   const [overview, setOverview] = useState<Awaited<ReturnType<typeof api.overview>> | null>(null);
-  const [people, setPeople] = useState<User[]>([]);
   const [classes, setClasses] = useState<Klass[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const people = useQuery({
+    queryKey: ["admin-users", user?.id],
+    queryFn: api.adminUsers,
+    enabled: user?.role === "admin",
+    refetchInterval: 30_000,
+  });
 
   useEffect(() => {
     if (user && user.role !== "admin") {
       setError("Admin only");
       return;
     }
-    Promise.all([api.overview(), api.adminUsers(), api.adminClasses()])
-      .then(([o, u, c]) => {
+    Promise.all([api.overview(), api.adminClasses()])
+      .then(([o, c]) => {
         setOverview(o);
-        setPeople(u);
         setClasses(c);
       })
       .catch((err) => setError(err instanceof Error ? err.message : "Could not load admin data"));
   }, [user]);
 
-  if (error)
+  if (error || (people.error && !people.data))
     return (
       <p
         role="alert"
         className="rounded-lg bg-destructive px-4 py-3 text-sm font-medium text-destructive-foreground"
       >
-        {error}
+        {error ?? people.error?.message}
       </p>
     );
-  if (!overview) return <Skeleton className="h-64 rounded-2xl" />;
+  if (!overview || people.isPending) return <Skeleton className="h-64 rounded-2xl" />;
 
   const cards = [
     { icon: Users, label: "Users", value: overview.users },
@@ -90,7 +95,7 @@ function Admin() {
       <MeetingPermissions />
       <details className="rounded-2xl border bg-card">
         <summary className="cursor-pointer px-4 py-3 text-sm font-semibold">
-          Legacy recording providers
+          LiveKit hosting and recording
         </summary>
         <div className="border-t p-4">
           <LiveKitProviders />
@@ -102,15 +107,15 @@ function Admin() {
           Users<ChevronDown className="size-4 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true" />
         </summary>
         <div className="divide-y divide-border">
-          {people.map((u) => (
+          {people.data?.map((u) => (
             <div key={u.id} className="flex min-w-0 items-center gap-2 px-3 py-3 text-sm sm:gap-3 sm:px-5">
               <AccountAvatar user={u} className="size-8 text-xs" />
               <div className="min-w-0 flex-1">
                 <p className="font-medium wrap-anywhere">{u.name}</p>
                 <p className="text-xs text-muted-foreground wrap-anywhere">{u.email}</p>
               </div>
-              <span className="ml-auto shrink-0 rounded-md bg-status-neutral px-2 py-1 text-xs font-semibold text-white capitalize">
-                {u.role}
+              <span className="ml-auto shrink-0 rounded-md bg-status-neutral px-2 py-1 text-xs font-semibold text-white">
+                {accountRoleLabel(u.role, u.school_admin)}
               </span>
             </div>
           ))}

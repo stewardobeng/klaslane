@@ -4,7 +4,7 @@ import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { api, API_BASE, type School, type SchoolWorkspace, type User } from "@/lib/api";
+import { api, API_BASE, formatWhen, type School, type SchoolWorkspace, type User } from "@/lib/api";
 
 const selectClass = "h-10 w-full rounded-lg border bg-card px-3 text-sm";
 const text = (form: FormData, key: string) => String(form.get(key) ?? "").trim();
@@ -51,8 +51,8 @@ export function SchoolWorkspaces({ user, options }: {
           <form className="mt-4 grid max-w-lg gap-3" onSubmit={(event) => void create(event)}>
             <Label htmlFor="school-name">School name</Label>
             <Input id="school-name" name="name" required minLength={2} maxLength={160} />
-            <Label htmlFor="school-slug">School sign-in code</Label>
-            <Input id="school-slug" name="slug" required pattern="[a-z0-9][a-z0-9\-]{1,61}[a-z0-9]" />
+            <Label htmlFor="school-slug">School sign-in code (optional)</Label>
+            <Input id="school-slug" name="slug" placeholder="Generated from the school name" pattern="[a-z0-9][a-z0-9\-]{1,61}[a-z0-9]" />
             <Button type="submit" disabled={creating}>Create school</Button>
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           </form>
@@ -84,6 +84,11 @@ function SchoolDetails({ school, user, refresh }: {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [provider, setProvider] = useState<School["sso_provider"]>(school.sso_provider);
+  const availableClassrooms = useQuery({
+    queryKey: ["unassigned-classrooms", school.id],
+    queryFn: () => api.schoolAvailableClassrooms(school.id),
+    enabled: user.role === "admin",
+  });
 
   async function run(action: () => Promise<string>) {
     setBusy(true);
@@ -125,19 +130,56 @@ function SchoolDetails({ school, user, refresh }: {
         {school.classrooms.length ? (
           <ul className="divide-y text-sm">
             {school.classrooms.map((room) => (
-              <li key={room.id} className="py-2">
+              <li key={room.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                 {room.can_open ? <Link to="/classrooms/$id" params={{ id: room.id }} className="text-primary underline">{room.title}</Link> : room.title}
+                {user.role === "admin" && (
+                  <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void run(async () => {
+                    await api.detachSchoolClassroom(school.id, room.id);
+                    await availableClassrooms.refetch();
+                    return `${room.title} removed from this school.`;
+                  })}>Remove from school</Button>
+                )}
               </li>
             ))}
           </ul>
         ) : <p className="text-sm text-muted-foreground">No classrooms in this school yet.</p>}
+        {user.role === "admin" && (
+          <form className="grid max-w-lg gap-2" onSubmit={submit(async (form) => {
+            await api.attachSchoolClassroom(school.id, text(form, "existing_classroom"));
+            await availableClassrooms.refetch();
+            return "Classroom assigned to this school.";
+          })}>
+            <Label htmlFor="school-existing-classroom">Assign an existing classroom</Label>
+            <select id="school-existing-classroom" name="existing_classroom" className={selectClass} required defaultValue="">
+              <option value="">Choose an unassigned classroom</option>
+              {availableClassrooms.data?.map((room) => <option key={room.id} value={room.id}>{room.title} · {room.host}</option>)}
+            </select>
+            {availableClassrooms.isError && <p role="alert" className="text-sm text-destructive">Could not load unassigned classrooms.</p>}
+            <Button type="submit" variant="outline" disabled={busy || !availableClassrooms.data?.length}>Assign classroom</Button>
+          </form>
+        )}
       </section>
       {error && <p role="alert" className="rounded-lg border border-destructive p-3 text-sm text-destructive">{error}</p>}
       {notice && <p role="status" className="rounded-lg border p-3 text-sm">{notice}</p>}
       {school.manages && (
         <>
+          <SchoolInstructorCodes schoolId={school.id} />
           <details className="rounded-2xl border bg-card p-4">
             <summary className="cursor-pointer font-semibold">Roster and school roles</summary>
+            <form className="mt-4 grid max-w-lg gap-2" onSubmit={submit(async (form) => {
+              const role = text(form, "school_role") === "admin" ? "admin" : "member";
+              await api.addSchoolMember(school.id, text(form, "account_email"), role);
+              return role === "admin" ? "School administrator assigned." : "School member added.";
+            })}>
+              <Label htmlFor="school-account-email">Existing Klaslane account email</Label>
+              <Input id="school-account-email" name="account_email" type="email" required />
+              <Label htmlFor="new-school-role">School role</Label>
+              <select id="new-school-role" name="school_role" className={selectClass}>
+                <option value="member">Member</option>
+                <option value="admin">School administrator</option>
+              </select>
+              <Button type="submit" disabled={busy}>Add account</Button>
+            </form>
             <p className="my-3 text-sm text-muted-foreground">Use a CSV with an email column for existing Klaslane accounts. You can approve those students for one classroom during import.</p>
             <form className="mb-4 grid max-w-lg gap-3" onSubmit={submit(async (form) => {
               const file = form.get("roster");
@@ -223,5 +265,73 @@ function SchoolDetails({ school, user, refresh }: {
         </>
       )}
     </div>
+  );
+}
+
+function SchoolInstructorCodes({ schoolId }: { schoolId: string }) {
+  const [open, setOpen] = useState(false);
+  const [issued, setIssued] = useState<Awaited<ReturnType<typeof api.issueInstructorCode>> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [copied, setCopied] = useState(false);
+  const codes = useQuery({
+    queryKey: ["school-instructor-codes", schoolId],
+    queryFn: () => api.instructorCodes(schoolId),
+    enabled: open,
+  });
+
+  async function issue(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const form = new FormData(event.currentTarget);
+    setBusy(true);
+    setIssued(null);
+    setCopied(false);
+    setError("");
+    try {
+      setIssued(await api.issueInstructorCode(schoolId, text(form, "email")));
+      void codes.refetch();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not generate an instructor code.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <details className="space-y-3 rounded-2xl border bg-card p-4" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer font-semibold">Instructor authorization codes</summary>
+      <p className="text-sm text-muted-foreground">A new instructor joins this school when they register with their code. To add an instructor who already has an account, use Roster and school roles.</p>
+      <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => void issue(event)}>
+        <div className="min-w-0 flex-1 space-y-2">
+          <Label htmlFor="school-instructor-email">New instructor email</Label>
+          <Input id="school-instructor-email" name="email" type="email" required />
+        </div>
+        <Button type="submit" disabled={busy}>Generate code</Button>
+      </form>
+      {issued && (
+        <div className="space-y-2 rounded-lg border p-3" role="status">
+          <p className="text-sm">Single-use code for {issued.email}. Copy it now and share it privately.</p>
+          <code className="block wrap-anywhere">{issued.code}</code>
+          <Button size="sm" variant="outline" onClick={() => {
+            void navigator.clipboard.writeText(issued.code).then(() => setCopied(true))
+              .catch(() => setError("Could not copy the code. Select it to copy it manually."));
+          }}>{copied ? "Copied" : "Copy code"}</Button>
+        </div>
+      )}
+      {(error || codes.isError) && <p role="alert" className="text-sm text-destructive">{error || "Could not load instructor codes."}</p>}
+      {Boolean(codes.data?.length) && (
+        <ul className="max-h-64 divide-y overflow-auto text-sm">
+          {codes.data?.map((row) => (
+            <li key={row.email} className="flex flex-wrap justify-between gap-2 py-2">
+              <span className="wrap-anywhere">{row.email}</span>
+              <span className="text-muted-foreground">
+                {row.used_at ? "Used" : Date.parse(row.expires_at) <= Date.now() ? "Expired" : `Expires ${formatWhen(row.expires_at)}`}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </details>
   );
 }

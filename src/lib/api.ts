@@ -3,6 +3,12 @@
 export const API_BASE = "/api/v1";
 
 export type Role = "admin" | "instructor" | "student";
+export function accountRoleLabel(role: Role, schoolAdmin: boolean) {
+  if (role === "admin") return "Admin";
+  if (schoolAdmin) return "School administrator";
+  return role === "instructor" ? "Instructor" : "Student";
+}
+
 export type ClassStatus = "scheduled" | "live" | "ended" | "cancelled";
 export type CallHealthEvent =
   | "connected" | "connect_failed" | "poor_connection" | "reconnected" | "microphone_failed";
@@ -155,6 +161,7 @@ export type Classroom = {
   enrollment_code: string | null;
   has_live_session: boolean;
   can_edit?: boolean;
+  requires_school?: boolean;
 };
 
 export type ClassroomMember = {
@@ -171,7 +178,20 @@ export type ClassroomResource = {
   url: string | null;
   file_name: string | null;
   size_bytes: number | null;
+  has_text?: boolean;
   created_at: string;
+};
+
+export type ClassroomLinkPreview = {
+  title: string | null;
+  description: string | null;
+  site_name: string | null;
+  has_image: boolean;
+};
+
+export type ClassroomFilePreview = {
+  kind: "image" | "pdf" | "audio" | "video" | "text" | "unavailable";
+  text: string | null;
 };
 
 export type ClassroomDetail = {
@@ -290,6 +310,8 @@ export type LiveKitProvider = {
   capacity: number;
   room_limit: number;
   enabled: boolean;
+  recording_only: boolean;
+  recording_default: boolean;
   recording_configured: boolean;
   webhook_path: string | null;
 };
@@ -312,6 +334,18 @@ type LiveKitConfiguration = {
     access_key: string;
     secret: string;
   };
+};
+
+export type RecordingAssignment = {
+  id: string;
+  title: string;
+  host: string;
+  provider_id: string | null;
+};
+
+type RecordingAssignments = {
+  classrooms: RecordingAssignment[];
+  sessions: (RecordingAssignment & { classroom_id: string | null; start_at: string })[];
 };
 
 export type Doc = {
@@ -419,9 +453,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ token, password }),
     }),
-  instructorCodes: () => request<InstructorAuthorization[]>("/admin/instructor-codes"),
-  issueInstructorCode: (email: string) =>
-    request<{ email: string; code: string; expires_at: string }>("/admin/instructor-codes", {
+  instructorCodes: (schoolId: string) => request<InstructorAuthorization[]>(`/schools/${schoolId}/instructor-codes`),
+  issueInstructorCode: (schoolId: string, email: string) =>
+    request<{ email: string; code: string; expires_at: string }>(`/schools/${schoolId}/instructor-codes`, {
       method: "POST",
       body: JSON.stringify({ email }),
     }),
@@ -536,6 +570,12 @@ export const api = {
   ) => request<Klass>(`/classrooms/${id}/sessions`, { method: "POST", body: JSON.stringify(body) }),
   shareResource: (id: string, form: FormData) =>
     request<ClassroomResource>(`/classrooms/${id}/resources`, { method: "POST", body: form }),
+  resourceText: (room: string, resource: string) =>
+    request<{ text: string }>(`/classrooms/${room}/resources/${resource}/text`),
+  resourceLinkPreview: (room: string, resource: string) =>
+    request<ClassroomLinkPreview>(`/classrooms/${room}/resources/${resource}/link-preview`),
+  resourceFilePreview: (room: string, resource: string) =>
+    request<ClassroomFilePreview>(`/classrooms/${room}/resources/${resource}/file-preview`),
   meetingPermissions: () => request<MeetingPermission[]>("/meeting-requests"),
   requestMeeting: (duration_min: number, classroom_id: string | null) =>
     request<MeetingPermission>("/meeting-requests", {
@@ -779,7 +819,7 @@ export const api = {
   schools: () => request<School[]>("/schools"),
   school: (id: string) => request<SchoolWorkspace>(`/schools/${id}`),
   createSchool: (name: string, slug: string) => request<School>("/schools", {
-    method: "POST", body: JSON.stringify({ name, slug }),
+    method: "POST", body: JSON.stringify({ name, slug: slug || null }),
   }),
   schoolRetention: (id: string, days: number | null) => request<School>(`/schools/${id}/retention`, {
     method: "PATCH", body: JSON.stringify({ recording_retention_days: days }),
@@ -790,6 +830,14 @@ export const api = {
     }),
   schoolRole: (id: string, userId: string, role: "admin" | "member") =>
     request<void>(`/schools/${id}/members/${userId}`, { method: "PATCH", body: JSON.stringify({ role }) }),
+  addSchoolMember: (id: string, email: string, role: "admin" | "member") =>
+    request<{ id: string; email: string }>(`/schools/${id}/members`, { method: "POST", body: JSON.stringify({ email, role }) }),
+  schoolAvailableClassrooms: (id: string) =>
+    request<{ id: string; title: string; host: string }[]>(`/schools/${id}/available-classrooms`),
+  attachSchoolClassroom: (id: string, classroomId: string) =>
+    request<void>(`/schools/${id}/classrooms`, { method: "POST", body: JSON.stringify({ classroom_id: classroomId }) }),
+  detachSchoolClassroom: (id: string, classroomId: string) =>
+    request<void>(`/schools/${id}/classrooms/${classroomId}`, { method: "DELETE" }),
   configureSchoolSso: (id: string, provider: School["sso_provider"], directory: string, clientId: string, secret: string) =>
     request<School>(`/schools/${id}/sso`, {
       method: "PUT", body: JSON.stringify({ provider, directory, client_id: clientId, client_secret: secret || null }),
@@ -806,11 +854,11 @@ export const api = {
     }),
   overview: () =>
     request<{ users: number; classes: number; live_classes: number }>("/admin/overview"),
-  adminUsers: () => request<User[]>("/admin/users"),
+  adminUsers: () => request<(User & { school_admin: boolean })[]>("/admin/users"),
   adminClasses: () => request<Klass[]>("/admin/classes"),
   livekitProviders: () => request<LiveKitUsage[]>("/admin/livekit/providers"),
   addLiveKitProvider: (
-    body: LiveKitConfiguration & { url: string; api_key: string; api_secret: string },
+    body: LiveKitConfiguration & { url: string; api_key: string; api_secret: string; recording_only?: boolean },
   ) =>
     request<LiveKitProvider>("/admin/livekit/providers", {
       method: "POST",
@@ -818,11 +866,17 @@ export const api = {
     }),
   updateLiveKitProvider: (
     id: string,
-    body: LiveKitConfiguration & { enabled: boolean; api_key?: string; api_secret?: string },
+    body: LiveKitConfiguration & { enabled: boolean; api_key?: string; api_secret?: string; recording_default?: boolean },
   ) =>
     request<LiveKitProvider>(`/admin/livekit/providers/${id}`, {
       method: "PATCH",
       body: JSON.stringify(body),
+    }),
+  recordingAssignments: () => request<RecordingAssignments>("/admin/livekit/recording-assignments"),
+  assignRecordingProvider: (scope: "classroom" | "session", id: string, provider_id: string | null) =>
+    request<void>(`/admin/livekit/recording-assignments/${scope}/${id}`, {
+      method: "PUT",
+      body: JSON.stringify({ provider_id }),
     }),
 };
 

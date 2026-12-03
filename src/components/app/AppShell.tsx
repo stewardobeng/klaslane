@@ -1,6 +1,6 @@
 import { AssignmentNotifications } from "@/components/app/AssignmentNotifications";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   BookOpen,
@@ -27,7 +27,7 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet";
-import type { User } from "@/lib/api";
+import { accountRoleLabel, api, type User } from "@/lib/api";
 import { loadSession, signOut, useSession } from "@/lib/session";
 
 export type DashboardAction = "classroom" | "enroll" | "meeting";
@@ -89,6 +89,12 @@ export function AppShell({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [menuOpen, setMenuOpen] = useState(false);
+  const schools = useQuery({
+    queryKey: ["schools", user?.id],
+    queryFn: api.schools,
+    enabled: Boolean(user && user.role !== "admin"),
+    refetchInterval: 30_000,
+  });
 
   async function leaveWorkspace() {
     try {
@@ -104,6 +110,11 @@ export function AppShell({
     <WorkspaceSidebar
       view={active}
       user={user}
+      roleLabel={
+        user.role !== "admin" && schools.isPending
+          ? null
+          : accountRoleLabel(user.role, schools.data?.some((school) => school.manages) ?? false)
+      }
       canTeach={user.role === "instructor" || user.role === "admin"}
       onNavigate={() => setMenuOpen(false)}
       onAction={(action) => {
@@ -187,6 +198,7 @@ const navItem =
 function WorkspaceSidebar({
   view,
   user,
+  roleLabel,
   canTeach,
   onNavigate,
   onAction,
@@ -194,6 +206,7 @@ function WorkspaceSidebar({
 }: {
   view: WorkspaceView | "admin" | "profile" | null;
   user: User;
+  roleLabel: string | null;
   canTeach: boolean;
   onNavigate: () => void;
   onAction: (action: DashboardAction) => void;
@@ -299,7 +312,7 @@ function WorkspaceSidebar({
           <AccountAvatar user={user} className="text-sm" />
           <div className="min-w-0">
             <p className="truncate text-sm font-bold">{user.name}</p>
-            <p className="text-xs text-muted-foreground capitalize">{user.role}</p>
+            {roleLabel && <p className="text-xs text-muted-foreground">{roleLabel}</p>}
           </div>
         </Link>
         <Button

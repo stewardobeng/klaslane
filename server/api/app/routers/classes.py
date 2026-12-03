@@ -29,6 +29,7 @@ from ..deps import (
     classroom_status,
     get_class_for_read,
     get_managed_class,
+    require_school_for_session,
     valid_invitation,
 )
 from ..models import (
@@ -126,8 +127,8 @@ def list_classes(user: CurrentUser, db: DbSession, scope: str = Query("mine", pa
 
 @router.post("", response_model=ClassOut, status_code=status.HTTP_201_CREATED)
 def create_class(payload: ClassCreateIn, user: CurrentUser, db: DbSession) -> ClassOut:
-    if user.role == UserRole.student:
-        raise HTTPException(status_code=403, detail="Only instructors and admins can create classes")
+    if user.role != UserRole.admin:
+        raise HTTPException(403, "Create class sessions from a classroom assigned to your school")
     klass = Class(
         mediasoup_enabled=settings.mediasoup_default_enabled,
         title=payload.title.strip(),
@@ -177,6 +178,7 @@ def restart_meeting(class_id: uuid.UUID, user: CurrentUser, db: DbSession) -> Cl
     previous = get_managed_class(db, class_id, user)
     if user.role == UserRole.student or previous.status != ClassStatus.ended or not (previous.is_meeting or previous.classroom_id):
         raise HTTPException(409, "Only an instructor or administrator can restart an ended session or meeting")
+    require_school_for_session(db, previous)
     meeting = Class(
         title=previous.title, subject=previous.subject, description=previous.description,
         host_id=previous.host_id if previous.classroom_id else user.id,
@@ -414,6 +416,8 @@ async def _guest_participant(
     invitation: Invitation | None = None,
 ) -> JoinOut:
     _check_joinable(klass)
+    if klass.status == ClassStatus.scheduled:
+        require_school_for_session(db, klass)
     participant = _previous_guest(db, klass.id, user, request, enforce_admission=True)
     if not klass.waiting_room and not klass.mediasoup_enabled:
         await livekit_pool.assign_room(db, klass)
@@ -485,6 +489,8 @@ async def join_class(
             return await _guest_participant(db, klass, payload.display_name, user, request, response, invitation)
         raise HTTPException(status_code=403, detail="Only approved classroom members can join this session")
     _check_joinable(klass, is_host)
+    if klass.status == ClassStatus.scheduled:
+        require_school_for_session(db, klass)
     grant = db.scalar(select(MeetingRequest).where(MeetingRequest.meeting_id == class_id))
     if grant and (grant.state != "used" or grant.expires_at <= utcnow()):
         raise HTTPException(409, "Meeting permission has ended")
@@ -850,15 +856,15 @@ async def close_class(db, klass: Class):
     room = livekit_svc.room_name(str(klass.id))
     klass.status = ClassStatus.ended
     klass.ended_at = utcnow()
-    egress_ids = finish_room_capture(db, klass)
+    captures = finish_room_capture(db, klass)
     db.commit()
     await hub.broadcast(str(klass.id), {"type": "ended"})
     if not klass.mediasoup_enabled:
         connection = class_connection(klass)
-        for egress_id in egress_ids:
+        for egress_id, recorder in captures:
             try:
-                await livekit_svc.stop_recording(egress_id, connection)
-            except TwirpError:
+                await livekit_svc.stop_recording(egress_id, recorder)
+            except Exception:
                 # The provider may already be finalizing this capture.
                 pass
         await livekit_svc.delete_room(room, connection)

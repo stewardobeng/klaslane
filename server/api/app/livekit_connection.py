@@ -13,7 +13,7 @@ from botocore.config import Config
 from cryptography.fernet import Fernet
 
 from .config import settings
-from .models import Class, LiveKitProvider
+from .models import Class, LiveKitProvider, Recording
 
 LOCAL_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
@@ -67,6 +67,12 @@ def connection_for(provider: LiveKitProvider | None = None) -> Connection:
 
 def class_connection(klass: Class) -> Connection:
     return connection_for(klass.livekit_provider)
+
+
+def recording_connection(db, recording: Recording, klass: Class | None = None) -> Connection:
+    if recording.recording_provider_id:
+        return connection_for(db.get(LiveKitProvider, recording.recording_provider_id))
+    return class_connection(klass if klass is not None else db.get(Class, recording.class_id))
 
 
 def _recording_storage_client(storage: dict):

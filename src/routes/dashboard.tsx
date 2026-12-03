@@ -85,6 +85,7 @@ function Workspace() {
   const permissions = useMeetingPermissions();
   const canStartMeeting = user?.role !== "student" || permissions.data?.some((row) => row.state === "approved");
   const canTeach = user?.role === "instructor" || user?.role === "admin";
+  const schoolRequired = user?.role === "instructor";
   const selected = selectedAction ?? requestedAction;
   const action = (selected === "classroom" && !canTeach) || (selected === "meeting" && !canStartMeeting) ? null : selected;
   const orderedClassrooms = [...(classrooms.data ?? [])].sort(
@@ -370,13 +371,20 @@ function Workspace() {
               )}
               {action === "classroom" && (
                 <>
-                  {Boolean(schools.data?.length) && (
+                  {(schoolRequired || Boolean(schools.data?.length)) && (
                     <div className="space-y-2">
                       <Label htmlFor="workspace-school">School</Label>
-                      <select id="workspace-school" name="school" className="h-10 w-full rounded-lg border bg-card px-3 text-sm">
-                        <option value="">Personal classroom</option>
+                      <select id="workspace-school" name="school" required={schoolRequired} disabled={schools.isPending}
+                        className="h-10 w-full rounded-lg border bg-card px-3 text-sm">
+                        <option value="">{schoolRequired ? "Choose your school" : "No school"}</option>
                         {schools.data?.map((school) => <option key={school.id} value={school.id}>{school.name}</option>)}
                       </select>
+                      {schoolRequired && schools.isError && (
+                        <p role="alert" className="text-sm text-destructive">Could not load your schools.</p>
+                      )}
+                      {schoolRequired && schools.data?.length === 0 && (
+                        <p className="text-sm text-muted-foreground">Ask a school administrator to add your account to their roster.</p>
+                      )}
                     </div>
                   )}
                   <div className="space-y-2">
@@ -394,7 +402,7 @@ function Workspace() {
                   {error}
                 </p>
               )}
-              <Button type="submit" disabled={busy}>
+              <Button type="submit" disabled={busy || (action === "classroom" && schoolRequired && !schools.data?.length)}>
                 {busy ? "Please wait…" : dialogCopy[action].button}
               </Button>
             </form>

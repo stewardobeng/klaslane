@@ -1,6 +1,6 @@
 /* global LivekitClient */
 const { Room, RoomEvent, Track, VideoQuality } = LivekitClient;
-const parameters = new URLSearchParams(location.search);
+const parameters = new URLSearchParams(location.hash ? location.hash.slice(1) : location.search);
 const url = parameters.get("url");
 const token = parameters.get("token");
 history.replaceState(null, "", location.pathname);

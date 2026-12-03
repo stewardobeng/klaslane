@@ -56,7 +56,7 @@ def classroom_started(db, session):
         User.is_active.is_(True),
     )).all()
     for user_id, email in recipients:
-        enqueue(db, f"live:{session.id}:{user_id}", email, "Your Chalkline class is live",
+        enqueue(db, f"live:{session.id}:{user_id}", email, "Your Klaslane class is live",
                 f"{session.title} has started.\n\nJoin the session: {settings.public_origin.rstrip('/')}/lobby/{session.id}",
                 utcnow() + timedelta(minutes=20))
 

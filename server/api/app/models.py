@@ -119,10 +119,11 @@ class User(Base):
 
 
 class InstructorAuthorization(Base):
-    __tablename__ = "instructor_authorizations"
+    __tablename__ = "school_instructor_authorizations"
 
+    school_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("schools.id", ondelete="CASCADE"), primary_key=True)
     email: Mapped[str] = mapped_column(String(320), primary_key=True)
-    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -191,6 +192,7 @@ class Classroom(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
     host_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     school_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("schools.id"), index=True)
+    recording_provider_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("livekit_providers.id"))
     title: Mapped[str] = mapped_column(String(200))
     subject: Mapped[str] = mapped_column(String(120), default="General")
     description: Mapped[str] = mapped_column(Text, default="")
@@ -215,6 +217,7 @@ class ClassroomResource(Base):
     classroom_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("classrooms.id", ondelete="CASCADE"), index=True)
     title: Mapped[str] = mapped_column(String(200))
     url: Mapped[str | None] = mapped_column(Text)
+    text_content: Mapped[str | None] = mapped_column(Text, deferred=True)
     file_name: Mapped[str | None] = mapped_column(String(255))
     size_bytes: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -230,6 +233,8 @@ class LiveKitProvider(Base):
     capacity: Mapped[int] = mapped_column(Integer, nullable=False)
     room_limit: Mapped[int] = mapped_column(Integer, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    recording_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    recording_default: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
 class Class(Base):
@@ -245,6 +250,7 @@ class Class(Base):
     allow_guests: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     mediasoup_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     livekit_provider_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("livekit_providers.id"), index=True)
+    recording_provider_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("livekit_providers.id"))
     livekit_seats: Mapped[int | None] = mapped_column(Integer)
     livekit_assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
@@ -261,7 +267,7 @@ class Class(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     host: Mapped[User] = relationship(back_populates="hosted_classes")
-    livekit_provider: Mapped[LiveKitProvider | None] = relationship()
+    livekit_provider: Mapped[LiveKitProvider | None] = relationship(foreign_keys=[livekit_provider_id])
     participants: Mapped[list["ClassParticipant"]] = relationship(back_populates="klass", cascade="all, delete-orphan")
     messages: Mapped[list["ChatMessage"]] = relationship(back_populates="klass", cascade="all, delete-orphan")
 
@@ -404,6 +410,7 @@ class Recording(Base):
     class_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("classes.id", ondelete="CASCADE"), nullable=False, index=True)
     egress_id: Mapped[str | None] = mapped_column(String(120), index=True)
     object_key: Mapped[str | None] = mapped_column(String(500))
+    recording_provider_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("livekit_providers.id"))
     status: Mapped[RecordingStatus] = mapped_column(Enum(RecordingStatus, name="recording_status"), default=RecordingStatus.starting, nullable=False)
     file_name: Mapped[str | None] = mapped_column(String(255))
     size_bytes: Mapped[int | None] = mapped_column(BigInteger)

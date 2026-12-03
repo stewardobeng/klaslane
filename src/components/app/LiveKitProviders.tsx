@@ -1,6 +1,7 @@
 import { MobileActions } from "@/components/app/MobileActions";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Copy, Plus, RefreshCw, Server } from "lucide-react";
 import { StatusPill } from "@/components/app/AppShell";
 import { Button } from "@/components/ui/button";
@@ -16,11 +17,12 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/ui/password-input";
-import { api, type LiveKitUsage } from "@/lib/api";
+import { api, formatWhen, type LiveKitUsage, type RecordingAssignment } from "@/lib/api";
 
 function providerStatus(provider: LiveKitUsage) {
   if (!provider.enabled) return "paused";
   if (!provider.healthy) return "unavailable";
+  if (provider.recording_only) return "available";
   if (provider.reserved + provider.room_limit > provider.capacity) return "full";
   return "available";
 }
@@ -30,7 +32,7 @@ export function LiveKitProviders() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [editing, setEditing] = useState<LiveKitUsage | "new" | null>(null);
+  const [editing, setEditing] = useState<LiveKitUsage | "new" | "new-recorder" | null>(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -70,7 +72,7 @@ export function LiveKitProviders() {
               LiveKit providers
             </h2>
             <p className="mt-1 text-sm text-muted-foreground">
-              Klaslane assigns new rooms to healthy providers with enough seats.
+              Manage meeting hosts and cloud profiles that only record.
             </p>
           </div>
         </div>
@@ -90,7 +92,10 @@ export function LiveKitProviders() {
               setEditing("new");
             }}
           >
-            <Plus aria-hidden="true" /> Add provider
+            <Plus aria-hidden="true" /> Add meeting provider
+          </Button>
+          <Button onClick={() => { setNotice(""); setEditing("new-recorder"); }}>
+            <Plus aria-hidden="true" /> Add cloud recording profile
           </Button>
         </div>
       </div>
@@ -124,11 +129,11 @@ export function LiveKitProviders() {
                   {provider.url ?? "Built-in server"}
                 </p>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  {provider.healthy
-                    ? `${provider.connected} connected · ${provider.reserved}/${provider.capacity} seats reserved · ${provider.rooms} rooms`
-                    : `${provider.capacity} seats · Usage unavailable`}
-                  {" · "}
-                  {provider.room_limit} seats per room
+                  {provider.recording_only
+                    ? provider.recording_default ? "Recording only · Standalone default" : "Recording only"
+                    : provider.healthy
+                      ? `${provider.connected} connected · ${provider.reserved}/${provider.capacity} seats reserved · ${provider.room_limit} seats per room`
+                      : `${provider.capacity} seats · Usage unavailable`}
                   {" · "}
                   {provider.recording_configured
                     ? "Recording configured"
@@ -172,6 +177,9 @@ export function LiveKitProviders() {
           );
         })}
       </ul>
+      {providers.some((provider) => provider.recording_only) && (
+        <RecordingAssignments providers={providers.filter((provider) => provider.recording_only)} />
+      )}
       <Dialog
         open={editing !== null}
         onOpenChange={(open) => {
@@ -180,9 +188,10 @@ export function LiveKitProviders() {
       >
         {editing && (
           <ProviderForm
-            provider={editing === "new" ? undefined : editing}
+            provider={typeof editing === "string" ? undefined : editing}
+            recordingOnly={editing === "new-recorder" || (typeof editing === "object" && editing.recording_only)}
             onSaved={() => {
-              if (editing === "new") {
+              if (typeof editing === "string") {
                 setNotice(
                   "Provider added and paused. Copy its webhook URL into the LiveKit project, select the same API key, then enable it here.",
                 );
@@ -199,15 +208,18 @@ export function LiveKitProviders() {
 
 function ProviderForm({
   provider,
+  recordingOnly,
   onSaved,
 }: {
   provider: LiveKitUsage | undefined;
+  recordingOnly: boolean;
   onSaved: () => void;
 }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [changeKeys, setChangeKeys] = useState(false);
-  const [changeStorage, setChangeStorage] = useState(false);
+  const [changeStorage, setChangeStorage] = useState(recordingOnly && !provider);
+  const [enabled, setEnabled] = useState(provider?.enabled ?? false);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -216,8 +228,8 @@ function ProviderForm({
     const endpoint = field("endpoint");
     const common = {
       name: field("name"),
-      capacity: Number(field("capacity")),
-      room_limit: Number(field("room_limit")),
+      capacity: recordingOnly ? 1 : Number(field("capacity")),
+      room_limit: recordingOnly ? 1 : Number(field("room_limit")),
       ...(changeStorage && {
         storage: {
           bucket: field("bucket"),
@@ -235,11 +247,12 @@ function ProviderForm({
       if (provider) {
         await api.updateLiveKitProvider(provider.id, {
           ...common,
-          enabled: fields.has("enabled"),
+          enabled,
+          ...(recordingOnly && { recording_default: enabled && fields.has("recording_default") }),
           ...(changeKeys && credentials),
         });
       } else {
-        await api.addLiveKitProvider({ ...common, ...credentials, url: field("url") });
+        await api.addLiveKitProvider({ ...common, ...credentials, url: field("url"), recording_only: recordingOnly });
       }
       onSaved();
     } catch (err) {
@@ -252,9 +265,14 @@ function ProviderForm({
   return (
     <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto rounded-xl">
       <DialogHeader>
-        <DialogTitle>{provider ? "Edit LiveKit provider" : "Add LiveKit provider"}</DialogTitle>
+        <DialogTitle>
+          {recordingOnly ? (provider ? "Edit cloud recording profile" : "Add cloud recording profile")
+            : (provider ? "Edit LiveKit provider" : "Add LiveKit provider")}
+        </DialogTitle>
         <DialogDescription>
-          {provider
+          {recordingOnly
+            ? "Use a LiveKit Cloud project and private S3-compatible storage."
+            : provider
             ? "Adjust capacity and availability for new rooms. Existing sessions keep this provider."
             : "Use the project URL and API credentials from your LiveKit dashboard."}
         </DialogDescription>
@@ -310,7 +328,7 @@ function ProviderForm({
             </div>
           </div>
         )}
-        <div className="grid grid-cols-1 gap-4 min-[400px]:grid-cols-2">
+        {!recordingOnly && <div className="grid grid-cols-1 gap-4 min-[400px]:grid-cols-2">
           <div className="space-y-2">
             <Label htmlFor="provider-capacity">Total seats</Label>
             <Input
@@ -335,19 +353,26 @@ function ProviderForm({
               required
             />
           </div>
-        </div>
+        </div>}
         {provider && (
           <label className="flex items-center gap-2 text-sm">
             <input
               className="accent-primary"
               type="checkbox"
               name="enabled"
-              defaultChecked={provider.enabled}
+              checked={enabled}
+              onChange={(event) => setEnabled(event.target.checked)}
             />
-            Accept new rooms
+            {recordingOnly ? "Accept new recording jobs" : "Accept new rooms"}
           </label>
         )}
-        {!provider?.local && (
+        {recordingOnly && provider && enabled && (
+          <label className="flex items-center gap-2 text-sm">
+            <input className="accent-primary" type="checkbox" name="recording_default" defaultChecked={provider.recording_default} />
+            Default for standalone meetings without an assigned profile
+          </label>
+        )}
+        {!provider?.local && (!recordingOnly || provider) && (
           <label className="flex items-center gap-2 text-sm">
             <input
               className="accent-primary"
@@ -419,5 +444,110 @@ function ProviderForm({
         </DialogFooter>
       </form>
     </DialogContent>
+  );
+}
+
+function RecordingAssignments({ providers }: { providers: LiveKitUsage[] }) {
+  const [open, setOpen] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const assignments = useQuery({
+    queryKey: ["recording-assignments"],
+    queryFn: api.recordingAssignments,
+    enabled: open,
+  });
+  const linkedClassrooms = new Set(
+    assignments.data?.classrooms.filter((room) => room.provider_id).map((room) => room.id),
+  );
+
+  async function save(scope: "classroom" | "session", id: string, provider: string) {
+    setSaving(true);
+    setNotice("");
+    setError("");
+    try {
+      await api.assignRecordingProvider(scope, id, provider || null);
+      await assignments.refetch();
+      setNotice("Recording profile saved for future recordings.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save the assignment.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <details className="border-t p-4" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer font-semibold">Assign cloud recording profiles</summary>
+      {(assignments.isError || error) && <p role="alert" className="mt-3 text-sm text-destructive">{error || "Could not load assignments."}</p>}
+      {notice && <p role="status" className="mt-3 text-sm">{notice}</p>}
+      {assignments.data && (
+        <div className="mt-4 grid gap-5 lg:grid-cols-2">
+          <RecordingAssignmentForm
+            label="Classroom"
+            targets={assignments.data.classrooms}
+            providers={providers}
+            saving={saving}
+            save={(id, profile) => void save("classroom", id, profile)}
+          />
+          <RecordingAssignmentForm
+            label="Session or meeting"
+            targets={assignments.data.sessions.map((row) => ({
+              ...row,
+              title: `${row.title} · ${formatWhen(row.start_at)}`,
+              cloudAllowed: !row.classroom_id || linkedClassrooms.has(row.classroom_id),
+              fallback: row.classroom_id ? "Use classroom recording settings" : "Use standalone recording defaults",
+            }))}
+            providers={providers}
+            saving={saving}
+            save={(id, profile) => void save("session", id, profile)}
+          />
+        </div>
+      )}
+    </details>
+  );
+}
+
+function RecordingAssignmentForm({ label, targets, providers, saving, save }: {
+  label: string;
+  targets: (RecordingAssignment & { cloudAllowed?: boolean; fallback?: string })[];
+  providers: LiveKitUsage[];
+  saving: boolean;
+  save: (id: string, profile: string) => void;
+}) {
+  const [id, setId] = useState("");
+  const target = targets.find((item) => item.id === id);
+  const selectClass = "h-10 w-full rounded-lg border bg-card px-3 text-sm";
+  return (
+    <form className="grid content-start gap-2" onSubmit={(event) => {
+      event.preventDefault();
+      if (target) save(target.id, String(new FormData(event.currentTarget).get("profile") ?? ""));
+    }}>
+      <label className="grid gap-1 text-sm font-medium">
+        {label}
+        <select className={selectClass} value={id} onChange={(event) => setId(event.target.value)}>
+          <option value="">Choose {label.toLowerCase()}</option>
+          {targets.map((item) => <option key={item.id} value={item.id}>{item.title} · {item.host}</option>)}
+        </select>
+      </label>
+      {target && (
+        target.cloudAllowed === false ? (
+          <p className="text-sm text-muted-foreground">This session uses local LiveKit. Link a cloud profile to its classroom to enable overrides.</p>
+        ) : (
+          <label className="grid gap-1 text-sm font-medium">
+            Recording profile
+            <select key={`${id}-${target.provider_id}`} className={selectClass} name="profile" defaultValue={target.provider_id ?? ""}>
+              <option value="">{target.fallback ?? "Use local LiveKit"}</option>
+              {providers.filter((provider) => provider.enabled || provider.id === target.provider_id).map((provider) => (
+                <option key={provider.id} value={provider.id} disabled={!provider.enabled}>{provider.name}{provider.enabled ? "" : " (paused)"}</option>
+              ))}
+            </select>
+          </label>
+        )
+      )}
+      <Button type="submit" variant="outline" disabled={!target || saving || (target.cloudAllowed === false && !target.provider_id)}>
+        {target?.cloudAllowed === false && target.provider_id ? "Clear override" : "Save assignment"}
+      </Button>
+    </form>
   );
 }

@@ -66,7 +66,7 @@ async def unhandled(request: Request, exc: Exception):
 
 @app.exception_handler(RequestValidationError)
 async def validation_error(request: Request, exc: RequestValidationError):
-    if request.url.path.startswith(("/api/v1/auth/", "/api/v1/admin/fireflies/")):
+    if request.url.path.startswith(("/api/v1/auth/", "/api/v1/admin/fireflies/", "/api/v1/admin/livekit/")):
         return JSONResponse(status_code=422, content={"detail": "Check the information you entered."})
     return await request_validation_exception_handler(request, exc)
 
@@ -111,6 +111,7 @@ def on_startup() -> None:
         connection.execute(text("ALTER TABLE classrooms ADD COLUMN IF NOT EXISTS attendance_rules jsonb"))
         connection.execute(text("ALTER TABLE classrooms ADD COLUMN IF NOT EXISTS school_id uuid REFERENCES schools(id)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_classrooms_school_id ON classrooms (school_id)"))
+        connection.execute(text("ALTER TABLE classroom_resources ADD COLUMN IF NOT EXISTS text_content text"))
         connection.execute(text("""
             UPDATE classrooms AS classroom
             SET attendance_rules = legacy.rules
@@ -128,6 +129,19 @@ def on_startup() -> None:
             "ADD COLUMN IF NOT EXISTS livekit_seats integer, ADD COLUMN IF NOT EXISTS livekit_assigned_at timestamptz"
         ))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_classes_livekit_provider_id ON classes (livekit_provider_id)"))
+        connection.execute(text(
+            "ALTER TABLE livekit_providers "
+            "ADD COLUMN IF NOT EXISTS recording_only boolean NOT NULL DEFAULT false, "
+            "ADD COLUMN IF NOT EXISTS recording_default boolean NOT NULL DEFAULT false"
+        ))
+        connection.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_livekit_default_recorder "
+            "ON livekit_providers (recording_default) WHERE recording_default"
+        ))
+        for table in ("classrooms", "classes", "recordings"):
+            connection.execute(text(
+                f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS recording_provider_id uuid REFERENCES livekit_providers(id)"
+            ))
         connection.execute(text(
             "ALTER TABLE recordings ADD COLUMN IF NOT EXISTS object_key varchar(500), "
             "ADD COLUMN IF NOT EXISTS paused_at timestamptz, "
@@ -172,9 +186,11 @@ async def start_meeting_expiry() -> None:
     from .recording_publication import publication_worker
     app.state.meeting_expiry = asyncio.create_task(meeting_requests.expiry_worker())
     app.state.recording_publication = asyncio.create_task(publication_worker())
+    app.state.cloud_recordings = asyncio.create_task(webhooks.reconcile_cloud_recordings())
 
 
 @app.on_event("shutdown")
 async def stop_meeting_expiry() -> None:
     app.state.meeting_expiry.cancel()
     app.state.recording_publication.cancel()
+    app.state.cloud_recordings.cancel()

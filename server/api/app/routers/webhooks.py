@@ -1,8 +1,10 @@
 """Accept signed events from the LiveKit provider assigned to each room."""
 from __future__ import annotations
 
+import asyncio
+import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -18,12 +20,13 @@ from ..recording_publication import finish_room_capture, queue_publication
 from ..config import settings
 from ..email_delivery import classroom_started
 from ..db import SessionLocal
-from ..livekit_connection import LOCAL_ID, connection_for
+from ..livekit_connection import LOCAL_ID, connection_for, recording_connection
 from ..models import Class, ClassParticipant, ClassStatus, LiveKitProvider, Recording, RecordingStatus, utcnow
 from ..schemas import RecordingOut
 from ..ws import hub
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
+log = logging.getLogger(__name__)
 
 
 def class_in_event(db, room_name: str, provider_id: uuid.UUID) -> Class | None:
@@ -81,13 +84,13 @@ async def livekit_webhook(request: Request, provider_id: uuid.UUID = LOCAL_ID):
             freeze_roster(db, klass)
             klass.status = ClassStatus.ended
             klass.ended_at = utcnow()
-            egress_ids = finish_room_capture(db, klass)
+            captures = finish_room_capture(db, klass)
             db.commit()
             await hub.broadcast(class_id, {"type": "ended"})
-            for egress_id in egress_ids:
+            for egress_id, recorder in captures:
                 try:
-                    await livekit_svc.stop_recording(egress_id, connection)
-                except api.TwirpError:
+                    await livekit_svc.stop_recording(egress_id, recorder)
+                except Exception:
                     pass
         elif event_type in ("participant_joined", "participant_left", "track_published", "track_unpublished"):
             participant = db.scalar(
@@ -158,9 +161,12 @@ async def handle_egress(db, info, provider_id: uuid.UUID, event_type: str) -> No
         select(Recording).join(Class, Recording.class_id == Class.id)
         .where(Recording.egress_id == info.egress_id)
         .where(or_(
-            Class.livekit_provider_id == provider_id,
-            and_(provider_id == LOCAL_ID, Class.livekit_provider_id.is_(None)),
-        ))
+            Recording.recording_provider_id == provider_id,
+            and_(Recording.recording_provider_id.is_(None), or_(
+                Class.livekit_provider_id == provider_id,
+                and_(provider_id == LOCAL_ID, Class.livekit_provider_id.is_(None)),
+            )),
+        )).with_for_update(of=Recording)
     )
     if not rec or rec.status in (RecordingStatus.completed, RecordingStatus.failed):
         return
@@ -168,7 +174,8 @@ async def handle_egress(db, info, provider_id: uuid.UUID, event_type: str) -> No
     if info.room_name and info.room_name != f"class-{klass.id}":
         return
     if event_type != "egress_ended":
-        if rec.status == RecordingStatus.starting and info.status == api.EgressStatus.EGRESS_ACTIVE:
+        if (klass.status != ClassStatus.ended and rec.status == RecordingStatus.starting
+                and info.status == api.EgressStatus.EGRESS_ACTIVE):
             rec.status = RecordingStatus.active
             rec.started_at = utcnow()
             klass.recording_enabled = True
@@ -184,7 +191,13 @@ async def handle_egress(db, info, provider_id: uuid.UUID, event_type: str) -> No
     name = Path(file_info.filename).name if file_info.filename else None
     local = Path(settings.recordings_dir) / name if name and not rec.object_key else None
     failed = info.status in (api.EgressStatus.EGRESS_FAILED, api.EgressStatus.EGRESS_ABORTED)
-    if rec.object_key:
+    if rec.recording_provider_id not in (None, LOCAL_ID):
+        output = info.segment_results[0] if info.segment_results else info.segments
+        name = Path(output.playlist_name).name
+        complete = name == Path(rec.object_key).name and output.segment_count > 0
+        size = output.size
+        failed = failed and not complete
+    elif rec.object_key:
         complete = bool(name == Path(rec.object_key).name and file_info.size > 0)
         size = file_info.size
     else:
@@ -225,3 +238,36 @@ async def handle_egress(db, info, provider_id: uuid.UUID, event_type: str) -> No
             "file_name": rec.file_name,
         },
     )
+
+
+async def reconcile_cloud_recordings() -> None:
+    terminal = {
+        api.EgressStatus.EGRESS_COMPLETE, api.EgressStatus.EGRESS_FAILED,
+        api.EgressStatus.EGRESS_ABORTED, api.EgressStatus.EGRESS_LIMIT_REACHED,
+    }
+    while True:
+        try:
+            with SessionLocal() as db:
+                rows = db.execute(
+                    select(Recording, Class).join(Class, Class.id == Recording.class_id)
+                    .where(Recording.recording_provider_id != LOCAL_ID, Recording.egress_id.is_not(None),
+                           Recording.status.in_((RecordingStatus.starting, RecordingStatus.active, RecordingStatus.processing)),
+                           Recording.started_at < utcnow() - timedelta(seconds=15))
+                )
+                jobs = [(part.egress_id, part.recording_provider_id, recording_connection(db, part, klass),
+                         klass.status == ClassStatus.ended) for part, klass in rows]
+            for egress_id, provider_id, connection, ended in jobs:
+                try:
+                    info = await livekit_svc.recording_status(egress_id, connection)
+                    if info is None:
+                        continue
+                    if ended and info.status in (api.EgressStatus.EGRESS_STARTING, api.EgressStatus.EGRESS_ACTIVE):
+                        await livekit_svc.stop_recording(egress_id, connection)
+                    else:
+                        with SessionLocal() as db:
+                            await handle_egress(db, info, provider_id, "egress_ended" if info.status in terminal else "egress_updated")
+                except Exception:
+                    log.warning("Could not check cloud recorder job %s", egress_id)
+        except Exception:
+            log.exception("Cloud recording status check failed")
+        await asyncio.sleep(30)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlencode
 
 from aiohttp import ClientTimeout
 from livekit import api
@@ -171,6 +172,53 @@ async def count_participants(room: str, connection: Connection | None = None) ->
         await client.aclose()
 
 
+def recording_encoding() -> api.EncodingOptions:
+    return api.EncodingOptions(
+        width=1920, height=1080, framerate=30,
+        video_codec=api.VideoCodec.H264_HIGH, video_bitrate=10000,
+        audio_codec=api.AudioCodec.AAC, audio_bitrate=192, audio_frequency=48000,
+    )
+
+
+def recording_upload(storage: dict) -> api.S3Upload:
+    return api.S3Upload(
+        bucket=storage["bucket"], region=storage["region"],
+        access_key=storage["access_key"], secret=storage["secret"],
+        endpoint=storage.get("endpoint") or "", force_path_style=bool(storage.get("endpoint")),
+    )
+
+
+async def start_web_recording(
+    room: str, class_id: str, part_id: str, media: Connection, recorder: Connection, object_key: str | None,
+) -> api.EgressInfo:
+    token = (api.AccessToken(media.api_key, media.api_secret)
+             .with_identity(f"recorder-{part_id}").with_ttl(timedelta(minutes=10))
+             .with_grants(api.VideoGrants(
+                 room=room, room_join=True, can_subscribe=True, can_publish=False,
+                 can_publish_data=False, can_update_own_metadata=False, hidden=True, recorder=True,
+             )).to_jwt())
+    fragment = urlencode({"url": media.public_url, "token": token})
+    template = (f"{settings.public_origin.rstrip('/')}/api/v1/recording-template/"
+                if object_key else settings.recording_template_url)
+    request = api.WebEgressRequest(url=f"{template}#{fragment}", await_start_signal=True, advanced=recording_encoding())
+    if object_key:
+        # Segmented Cloud capture can continue beyond the MP4 job limit.
+        request.segment_outputs.append(api.SegmentedFileOutput(
+            protocol=api.SegmentedFileProtocol.HLS_PROTOCOL,
+            filename_prefix=object_key.removesuffix(".m3u8"), playlist_name=object_key, segment_duration=10,
+            s3=recording_upload(recorder.storage),
+        ))
+    else:
+        request.file_outputs.append(api.EncodedFileOutput(
+            file_type=api.EncodedFileType.MP4, filepath=f"/out/videos/{class_id}-{part_id}.mp4",
+        ))
+    client = _client(recorder, timeout_seconds=30)
+    try:
+        return await client.egress.start_web_egress(request)
+    finally:
+        await client.aclose()
+
+
 async def start_recording(room: str, class_id: str, connection: Connection | None = None, *, object_key: str | None = None, part_id: str | None = None) -> api.EgressInfo:
     """Request a room-composite MP4 recording."""
     client = _client(connection, timeout_seconds=30)
@@ -184,11 +232,7 @@ async def start_recording(room: str, class_id: str, connection: Connection | Non
         if object_key:
             storage = connection.storage
             output.filepath = object_key
-            output.s3.CopyFrom(api.S3Upload(
-                bucket=storage["bucket"], region=storage["region"],
-                access_key=storage["access_key"], secret=storage["secret"],
-                endpoint=storage.get("endpoint") or "", force_path_style=bool(storage.get("endpoint")),
-            ))
+            output.s3.CopyFrom(recording_upload(storage))
             template = f"{settings.public_origin.rstrip('/')}/api/v1/recording-template/"
         req = api.RoomCompositeEgressRequest(
             room_name=room,
@@ -196,16 +240,7 @@ async def start_recording(room: str, class_id: str, connection: Connection | Non
             audio_only=False,
             video_only=False,
             file_outputs=[output],
-            advanced=api.EncodingOptions(
-                width=1920,
-                height=1080,
-                framerate=30,
-                video_codec=api.VideoCodec.H264_HIGH,
-                video_bitrate=10000,
-                audio_codec=api.AudioCodec.AAC,
-                audio_bitrate=192,
-                audio_frequency=48000,
-            ),
+            advanced=recording_encoding(),
         )
         info = await client.egress.start_room_composite_egress(req)
         log.info("egress started %s -> %s", info.egress_id, filename)
@@ -218,5 +253,14 @@ async def stop_recording(egress_id: str, connection: Connection | None = None) -
     client = _client(connection, timeout_seconds=30)
     try:
         await client.egress.stop_egress(api.StopEgressRequest(egress_id=egress_id))
+    finally:
+        await client.aclose()
+
+
+async def recording_status(egress_id: str, connection: Connection) -> api.EgressInfo | None:
+    client = _client(connection)
+    try:
+        response = await client.egress.list_egress(api.ListEgressRequest(egress_id=egress_id))
+        return next(iter(response.items), None)
     finally:
         await client.aclose()

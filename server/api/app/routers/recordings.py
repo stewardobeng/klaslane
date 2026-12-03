@@ -23,13 +23,15 @@ from sqlalchemy.orm import Session
 from .. import livekit_svc
 from ..config import settings
 from ..deps import AdminUser, CurrentUser, DbSession, _user_from_token, audit, can_manage, get_class_for_read, get_managed_class
-from ..livekit_connection import LOCAL_ID, class_connection, delete_recording_object, recording_download_url, _recording_storage_client
+from ..livekit_connection import LOCAL_ID, class_connection, delete_recording_object, recording_connection, recording_download_url, _recording_storage_client
 from ..models import (
     CallHealthEvent,
     Class,
     ClassParticipant,
+    Classroom,
     FirefliesJob,
     ClassStatus,
+    LiveKitProvider,
     ParticipantStatus,
     Recording,
     RecordingStatus,
@@ -179,7 +181,7 @@ def delete_recording(db: Session, recording_id: uuid.UUID, user: User, *, commit
     klass = get_managed_class(db, rec.class_id, user)
     ensure_recording_deletable(db, rec)
     try:
-        storage = class_connection(klass).storage if rec.object_key else None
+        storage = recording_connection(db, rec, klass).storage if rec.object_key else None
         client = _recording_storage_client(storage) if storage else None
         for part in db.scalars(select(Recording).where(Recording.capture_group == rec.id)).all():
             _delete_part_files(part, Path(settings.recordings_dir), storage, client)
@@ -265,32 +267,57 @@ async def _start_recording(klass: Class, user: User, db: Session, paused: Record
         raise HTTPException(status_code=409, detail="Start recording from the mediasoup room")
     if klass.status == ClassStatus.ended:
         raise HTTPException(status_code=409, detail="Class has ended")
-    connection = class_connection(klass)
-    remote = klass.livekit_provider_id not in (None, LOCAL_ID)
-    if remote and not connection.storage:
+    media = class_connection(klass)
+    if paused:
+        profile_id = paused.recording_provider_id
+    elif klass.classroom_id:
+        classroom = db.get(Classroom, klass.classroom_id)
+        profile_id = (
+            klass.recording_provider_id or classroom.recording_provider_id
+            if classroom.recording_provider_id else LOCAL_ID
+        )
+    else:
+        profile_id = klass.recording_provider_id
+        if profile_id is None:
+            profile_id = db.scalar(select(LiveKitProvider.id).where(LiveKitProvider.recording_default))
+    cloud = profile_id not in (None, LOCAL_ID)
+    if cloud:
+        profile = db.get(LiveKitProvider, profile_id)
+        if not profile or not profile.recording_only or (not paused and not profile.enabled):
+            raise HTTPException(409, "The assigned cloud recording profile is unavailable")
+    remote_media = klass.livekit_provider_id not in (None, LOCAL_ID)
+    if not profile_id and remote_media and not media.storage:
         raise HTTPException(status_code=409, detail="An administrator must configure recording storage for this media provider")
+    room = livekit_svc.room_name(str(klass.id))
+    if await livekit_svc.count_participants(room, media) == 0:
+        raise HTTPException(status_code=409, detail="Nobody is in the room yet, start recording once class begins")
     rec = Recording(
         id=uuid.uuid4(), class_id=klass.id, status=RecordingStatus.starting, started_by=user.id,
         capture_group=paused.capture_group if paused and paused.capture_group else uuid.uuid4(),
+        recording_provider_id=profile_id,
     )
     if paused and paused.paused_at:
         rec.elapsed_before_sec = paused.elapsed_before_sec + max(0, int((paused.paused_at - paused.started_at).total_seconds()))
         rec.continuation_of = paused.continuation_of or paused.id
-    if remote:
+    if cloud:
+        rec.object_key = f"chalkline/recordings/{klass.id}/{rec.id}/capture.m3u8"
+    elif profile_id is None and remote_media:
         rec.object_key = f"chalkline/recordings/{klass.id}/{rec.id}.mp4"
+    connection = recording_connection(db, rec, klass)
+    if cloud and not connection.storage:
+        raise HTTPException(409, "Configure private storage for the assigned cloud recording profile")
     db.add(rec)
     db.commit()
 
-    room = livekit_svc.room_name(str(klass.id))
-    if await livekit_svc.count_participants(room, connection) == 0:
-        rec.status = RecordingStatus.failed
-        rec.error = "No participants in the room"
-        db.commit()
-        raise HTTPException(status_code=409, detail="Nobody is in the room yet, start recording once class begins")
     try:
-        egress = await livekit_svc.start_recording(
-            room, str(klass.id), connection, object_key=rec.object_key, part_id=str(rec.id),
-        )
+        if cloud or (profile_id == LOCAL_ID and remote_media):
+            egress = await livekit_svc.start_web_recording(
+                room, str(klass.id), str(rec.id), media, connection, rec.object_key,
+            )
+        else:
+            egress = await livekit_svc.start_recording(
+                room, str(klass.id), connection, object_key=rec.object_key, part_id=str(rec.id),
+            )
     except Exception as exc:
         rec.status = RecordingStatus.failed
         rec.error = "The media provider could not start the recording."
@@ -306,6 +333,16 @@ async def _start_recording(klass: Class, user: User, db: Session, paused: Record
     rec.egress_id = egress.egress_id
     if paused:
         paused.paused_at = None
+    db.refresh(klass)
+    if klass.status == ClassStatus.ended:
+        rec.status = RecordingStatus.processing
+        queue_publication(db, rec)
+        db.commit()
+        try:
+            await livekit_svc.stop_recording(rec.egress_id, connection)
+        except api.TwirpError:
+            pass
+        raise HTTPException(409, "The class ended while the recorder was starting")
     if egress.status == api.EgressStatus.EGRESS_ACTIVE:
         rec.status = RecordingStatus.active
         rec.started_at = utcnow()
@@ -346,7 +383,7 @@ async def _end_part(class_id: uuid.UUID, user: User, db: Session, *, pause: bool
             db.commit()
         if rec.egress_id:
             try:
-                await livekit_svc.stop_recording(rec.egress_id, class_connection(klass))
+                await livekit_svc.stop_recording(rec.egress_id, recording_connection(db, rec, klass))
             except Exception:
                 db.refresh(rec)
                 if rec.status not in deletable_statuses:
@@ -425,7 +462,7 @@ def download_recording(
     if not rec.file_name:
         raise HTTPException(status_code=409, detail="Recording is still being processed")
     if rec.object_key:
-        storage = class_connection(klass).storage
+        storage = recording_connection(db, rec, klass).storage
         if not storage:
             raise HTTPException(status_code=503, detail="Recording storage is unavailable")
         try:

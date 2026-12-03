@@ -13,10 +13,14 @@ from sqlalchemy import func, select
 from ..config import settings
 from ..deps import AdminUser, DbSession
 from ..livekit_pool import inspect_pool
-from ..models import Class, ClassStatus, Recording, User, UserRole
+from ..models import Class, ClassStatus, Recording, SchoolMember, User, UserRole
 from ..schemas import ClassOut, UserOut
 
 router = APIRouter(tags=["admin"])
+
+
+class AdminUserOut(UserOut):
+    school_admin: bool
 
 
 @router.get("/healthz")
@@ -71,10 +75,16 @@ def system_usage(user: AdminUser, db: DbSession):
     }
 
 
-@router.get("/admin/users", response_model=list[UserOut])
+@router.get("/admin/users", response_model=list[AdminUserOut])
 def list_users(user: AdminUser, db: DbSession):
-    rows = db.scalars(select(User).order_by(User.created_at.desc()).limit(200)).all()
-    return [UserOut.model_validate(u) for u in rows]
+    manages_school = select(SchoolMember.user_id).where(
+        SchoolMember.user_id == User.id, SchoolMember.role == "admin",
+    ).exists()
+    rows = db.execute(select(User, manages_school).order_by(User.created_at.desc()).limit(200))
+    return [
+        AdminUserOut(**UserOut.model_validate(account).model_dump(), school_admin=school_admin)
+        for account, school_admin in rows
+    ]
 
 
 @router.patch("/admin/users/{user_id}", response_model=UserOut)

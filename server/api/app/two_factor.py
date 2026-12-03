@@ -19,7 +19,7 @@ from cryptography.fernet import Fernet
 from .config import settings
 from .models import User, utcnow
 
-ISSUER = "Chalkline"
+ISSUER = "Klaslane"
 
 
 @lru_cache

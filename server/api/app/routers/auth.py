@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from .. import whatsapp_factor
 from ..config import settings
 from ..deps import CurrentUser, DbSession, OptionalUser, audit
-from ..models import InstructorAuthorization, LoginChallenge, PasswordReset, RefreshToken, SmtpSettings, User, UserRole, WhatsAppCode, utcnow
+from ..models import InstructorAuthorization, LoginChallenge, PasswordReset, RefreshToken, SchoolMember, SmtpSettings, User, UserRole, WhatsAppCode, utcnow
 from ..email_delivery import enqueue
 from ..student_enrollment import ENROLLMENT_REQUIRED, enrollment_blocked, enrollment_classroom, request_enrollment
 from ..schemas import ForgotPasswordIn, ResetPasswordIn, AuthOut, LoginChallengeIn, LoginChallengeOut, LoginCodeIn, LoginIn, RegisterIn, UserOut, WhatsappSentOut
@@ -97,13 +97,15 @@ def register(payload: RegisterIn, request: Request, response: Response, db: DbSe
         raise HTTPException(status_code=409, detail="An account with that email already exists")
     role = UserRole.instructor if payload.role == "instructor" else UserRole.student
     classroom = None
+    authorization = None
     if role == UserRole.instructor:
-        authorization = db.get(InstructorAuthorization, payload.email.lower(), with_for_update=True)
         code = payload.instructor_code.get_secret_value().strip() if payload.instructor_code else ""
-        if not authorization or authorization.used_at or authorization.expires_at <= utcnow() or not constant_time_eq(
-            authorization.token_hash, hash_refresh(code),
-        ):
-            raise HTTPException(403, "Enter a valid instructor authorization code for this email.")
+        authorization = db.scalar(select(InstructorAuthorization).where(
+            InstructorAuthorization.email == payload.email.lower(),
+            InstructorAuthorization.token_hash == hash_refresh(code),
+        ).with_for_update())
+        if not authorization or authorization.used_at or authorization.expires_at <= utcnow():
+            raise HTTPException(403, "Enter a valid instructor authorization code from your school administrator.")
         authorization.used_at = utcnow()
     else:
         classroom = enrollment_classroom(db, payload.classroom_code)
@@ -119,6 +121,9 @@ def register(payload: RegisterIn, request: Request, response: Response, db: DbSe
         db.flush()
         if classroom:
             request_enrollment(db, user, classroom, allow_school_request=True)
+        if authorization:
+            db.add(SchoolMember(school_id=authorization.school_id, user_id=user.id, role="member"))
+            audit(db, "school.instructor_registered", actor_id=user.id, school_id=str(authorization.school_id))
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, "An account with that email already exists") from None
