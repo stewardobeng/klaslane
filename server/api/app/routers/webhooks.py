@@ -13,7 +13,6 @@ from livekit import api
 from sqlalchemy import and_, or_, select, update
 
 from .attendance import freeze_roster, track_presence
-from .meeting_requests import finish_permission
 
 from .. import livekit_svc, screen_sharing
 from ..recording_publication import finish_room_capture, queue_publication
@@ -80,7 +79,6 @@ async def livekit_webhook(request: Request, provider_id: uuid.UUID = LOCAL_ID):
         if event_type == "room_started" and klass.status == ClassStatus.scheduled:
             await run_in_threadpool(mark_room_started, klass.id)
         elif event_type == "room_finished" and klass.status == ClassStatus.live and not klass.mediasoup_enabled:
-            finish_permission(db, klass.id)
             freeze_roster(db, klass)
             klass.status = ClassStatus.ended
             klass.ended_at = utcnow()
@@ -168,7 +166,7 @@ async def handle_egress(db, info, provider_id: uuid.UUID, event_type: str) -> No
             )),
         )).with_for_update(of=Recording)
     )
-    if not rec or rec.status in (RecordingStatus.completed, RecordingStatus.failed):
+    if not rec or rec.compression_pending or rec.status in (RecordingStatus.completed, RecordingStatus.failed):
         return
     klass = db.get(Class, rec.class_id)
     if info.room_name and info.room_name != f"class-{klass.id}":
@@ -204,7 +202,8 @@ async def handle_egress(db, info, provider_id: uuid.UUID, event_type: str) -> No
         complete = bool(local and local.is_file())
         size = local.stat().st_size if complete else 0
     if complete and not failed:
-        rec.status = RecordingStatus.completed
+        rec.compression_pending = settings.recording_compression_enabled and not rec.capture_group
+        rec.status = RecordingStatus.processing if rec.compression_pending else RecordingStatus.completed
         rec.file_name = name
         rec.size_bytes = size
         rec.error = None
@@ -233,7 +232,11 @@ async def handle_egress(db, info, provider_id: uuid.UUID, event_type: str) -> No
         str(klass.id),
         {
             "type": "recording",
-            "event": "ready" if rec.status == RecordingStatus.completed else "failed",
+            "event": {
+                RecordingStatus.completed: "ready",
+                RecordingStatus.processing: "stopped",
+                RecordingStatus.failed: "failed",
+            }[rec.status],
             "recording_id": str(rec.id),
             "file_name": rec.file_name,
         },
@@ -252,6 +255,7 @@ async def reconcile_cloud_recordings() -> None:
                     select(Recording, Class).join(Class, Class.id == Recording.class_id)
                     .where(Recording.recording_provider_id != LOCAL_ID, Recording.egress_id.is_not(None),
                            Recording.status.in_((RecordingStatus.starting, RecordingStatus.active, RecordingStatus.processing)),
+                           ~Recording.compression_pending,
                            Recording.started_at < utcnow() - timedelta(seconds=15))
                 )
                 jobs = [(part.egress_id, part.recording_provider_id, recording_connection(db, part, klass),

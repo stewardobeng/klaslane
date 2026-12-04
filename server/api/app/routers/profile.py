@@ -8,15 +8,19 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request, Response, UploadFile
 from sqlalchemy import delete, update
+from sqlalchemy.exc import IntegrityError
+from webauthn.helpers import options_to_json_dict
+from webauthn.helpers.exceptions import WebAuthnException
 
-from .. import whatsapp_factor
+from .. import passkeys, whatsapp_factor
 from ..avatars import avatar_path, avatar_response, normalize_avatar
 from ..deps import CurrentUser, DbSession, audit, request_session_id
-from ..models import LoginChallenge, RefreshToken, User, UserRole, WhatsAppCode, utcnow
+from ..models import LoginChallenge, PasskeySetup, RefreshToken, User, UserRole, WhatsAppCode, utcnow
 from ..schemas import (
     ChangePasswordIn,
     AuthenticatorSetupIn,
     ManageTwoFactorIn,
+    PasskeyResponseIn,
     RecoveryCodesOut,
     TwoFactorCodeIn,
     TwoFactorSetupOut,
@@ -50,6 +54,7 @@ def _revoke_other_sessions(db: DbSession, user: User, session_id: uuid.UUID) -> 
     db.execute(delete(LoginChallenge).where(LoginChallenge.user_id == user.id))
     db.flush()
     db.execute(delete(WhatsAppCode).where(WhatsAppCode.user_id == user.id))
+    db.execute(delete(PasskeySetup).where(PasskeySetup.user_id == user.id))
 
 
 def _check_password(user: User, password: str) -> None:
@@ -146,7 +151,7 @@ def setup_factor(payload: AuthenticatorSetupIn, user: CurrentUser, request: Requ
     _check_password(user, payload.current_password.get_secret_value())
     if user.totp_secret:
         raise HTTPException(status_code=409, detail="Authenticator verification is already enabled.")
-    if user.whatsapp_phone:
+    if user.two_factor_enabled:
         if not payload.code:
             raise HTTPException(status_code=400, detail="Enter a recovery code to add an authenticator.")
         _check_factor(user, payload.code.get_secret_value())
@@ -173,7 +178,7 @@ def enable_factor(payload: TwoFactorCodeIn, user: CurrentUser, request: Request,
     user.totp_pending = None
     user.totp_pending_until = None
     user.totp_last_step = step
-    codes = issue_recovery_codes(user) if not user.whatsapp_phone else []
+    codes = issue_recovery_codes(user) if not (user.whatsapp_phone or user.passkey_enabled) else []
     _revoke_other_sessions(db, user, session_id)
     audit(db, "user.two_factor.enabled", actor_id=user.id)
     db.commit()
@@ -189,7 +194,7 @@ def disable_factor(payload: ManageTwoFactorIn, user: CurrentUser, request: Reque
     _check_factor(user, payload.code.get_secret_value())
     user.totp_secret = None
     user.totp_last_step = None
-    if not user.whatsapp_phone:
+    if not user.two_factor_enabled:
         user.recovery_hashes = None
     _revoke_other_sessions(db, user, session_id)
     audit(db, "user.two_factor.disabled", actor_id=user.id)
@@ -239,7 +244,7 @@ def enable_whatsapp(payload: WhatsappConfirmIn, user: CurrentUser, request: Requ
     if not whatsapp_factor.verify_code(db, user, phone, "enrollment", str(session_id), payload.code.get_secret_value()):
         db.commit()
         raise HTTPException(status_code=400, detail="That WhatsApp code is incorrect or was already used.")
-    codes = issue_recovery_codes(user) if not user.totp_secret else []
+    codes = issue_recovery_codes(user) if not user.two_factor_enabled else []
     user.whatsapp_phone = phone
     user.totp_pending = None
     user.totp_pending_until = None
@@ -257,9 +262,75 @@ def disable_whatsapp(payload: ManageTwoFactorIn, user: CurrentUser, request: Req
         raise HTTPException(status_code=409, detail="WhatsApp verification is already off.")
     _check_factor(user, payload.code.get_secret_value())
     user.whatsapp_phone = None
-    if not user.totp_secret:
+    if not user.two_factor_enabled:
         user.recovery_hashes = None
     _revoke_other_sessions(db, user, session_id)
     audit(db, "user.whatsapp.disabled", actor_id=user.id)
+    db.commit()
+    return UserOut.model_validate(user)
+
+
+@router.post("/me/two-factor/passkey/options")
+def setup_passkey(payload: AuthenticatorSetupIn, user: CurrentUser, request: Request, db: DbSession):
+    user, session_id = _lock_account(db, user, request)
+    _check_password(user, payload.current_password.get_secret_value())
+    if user.passkey_enabled:
+        raise HTTPException(409, "Remove your current passkey before adding a new one.")
+    if user.two_factor_enabled:
+        if not payload.code:
+            raise HTTPException(400, "Enter an authenticator or recovery code.")
+        _check_factor(user, payload.code.get_secret_value())
+    options = passkeys.registration_options(user)
+    db.merge(PasskeySetup(
+        user_id=user.id, session_id=session_id, challenge=options.challenge,
+        expires_at=utcnow() + timedelta(minutes=5),
+    ))
+    db.commit()
+    return options_to_json_dict(options)
+
+
+@router.post("/me/two-factor/passkey/enable", response_model=RecoveryCodesOut)
+def enable_passkey(payload: PasskeyResponseIn, user: CurrentUser, request: Request, db: DbSession) -> RecoveryCodesOut:
+    user, session_id = _lock_account(db, user, request)
+    account_security_limiter.check(str(user.id))
+    setup = db.get(PasskeySetup, user.id)
+    if user.passkey_enabled or not setup or setup.session_id != session_id or setup.expires_at <= utcnow():
+        raise HTTPException(409, "Start passkey setup again.")
+    try:
+        credential = passkeys.verify_registration(payload.credential, setup.challenge)
+    except (WebAuthnException, ValueError, TypeError, KeyError):
+        db.delete(setup)
+        db.commit()
+        raise HTTPException(400, "The passkey could not be verified. Start setup again.") from None
+    codes = issue_recovery_codes(user) if not user.two_factor_enabled else []
+    user.passkey_credential_id = credential.credential_id
+    user.passkey_public_key = credential.credential_public_key
+    user.passkey_sign_count = credential.sign_count
+    user.totp_pending = None
+    user.totp_pending_until = None
+    try:
+        _revoke_other_sessions(db, user, session_id)
+        audit(db, "user.passkey.enabled", actor_id=user.id)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "This passkey could not be added. Start setup again with a new passkey.") from None
+    return RecoveryCodesOut(user=UserOut.model_validate(user), recovery_codes=codes)
+
+
+@router.post("/me/two-factor/passkey/disable", response_model=UserOut)
+def disable_passkey(payload: ManageTwoFactorIn, user: CurrentUser, request: Request, db: DbSession) -> UserOut:
+    user, session_id = _lock_account(db, user, request)
+    _check_password(user, payload.current_password.get_secret_value())
+    if not user.passkey_enabled:
+        raise HTTPException(409, "Passkey verification is already off.")
+    _check_factor(user, payload.code.get_secret_value())
+    user.passkey_credential_id = None
+    user.passkey_public_key = None
+    user.passkey_sign_count = None
+    if not user.two_factor_enabled:
+        user.recovery_hashes = None
+    _revoke_other_sessions(db, user, session_id)
+    audit(db, "user.passkey.disabled", actor_id=user.id)
     db.commit()
     return UserOut.model_validate(user)

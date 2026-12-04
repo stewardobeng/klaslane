@@ -1,5 +1,4 @@
 import { OnboardingSettings } from "@/components/app/OnboardingSettings";
-import { MeetingPermissions } from "@/components/app/MeetingPermissions";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -92,7 +91,6 @@ function Admin() {
       <OnboardingSettings />
       <AdminRecordings />
       <FirefliesKeys />
-      <MeetingPermissions />
       <details className="rounded-2xl border bg-card">
         <summary className="cursor-pointer px-4 py-3 text-sm font-semibold">
           LiveKit hosting and recording

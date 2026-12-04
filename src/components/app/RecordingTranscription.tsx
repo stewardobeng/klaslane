@@ -1,19 +1,31 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api, API_BASE } from "@/lib/api";
 
 export function RecordingTranscription({
   recordingId,
+  fileName,
   canStart,
-  playback = false,
+  preloadPlayback = false,
 }: {
   recordingId: string;
+  fileName: string;
   canStart: boolean;
-  playback?: boolean;
+  preloadPlayback?: boolean;
 }) {
   const player = useRef<HTMLVideoElement>(null);
+  const resume = useRef<{ time: number; playing: boolean } | null>(null);
+  const source = `${API_BASE}/recordings/${recordingId}/file?inline=true&media=${encodeURIComponent(fileName)}`;
+
+  useEffect(() => {
+    const video = player.current;
+    if (!video || video.getAttribute("src") === source) return;
+    resume.current = video.src ? { time: video.currentTime, playing: !video.paused } : null;
+    video.src = source;
+    if (resume.current?.playing || resume.current?.time) video.load();
+  }, [source]);
   const [search, setSearch] = useState("");
   const cache = useQueryClient();
   const queryKey = ["recording-transcript", recordingId];
@@ -32,24 +44,28 @@ export function RecordingTranscription({
   const lines = data?.result?.sentences.filter((line) =>
     `${line.speaker_name ?? ""} ${line.text}`.toLowerCase().includes(search.trim().toLowerCase()),
   ) ?? [];
-  if (!playback && !canStart && (!data || data.state === "idle" || data.state === "failed")) return null;
   return (
     <div className="w-full space-y-2">
-      {playback && (
-        <video
-          ref={player}
-          className="aspect-video w-full rounded-lg bg-black"
-          controls
-          playsInline
-          preload="metadata"
-          src={`${API_BASE}/recordings/${recordingId}/file`}
-          aria-label="Lesson recording"
-        >
-          {data?.result && (
-            <track kind="captions" label="Automatic captions" src={`${API_BASE}/recordings/${recordingId}/captions.vtt`} />
-          )}
-        </video>
-      )}
+      <video
+        ref={player}
+        className="aspect-video w-full rounded-lg bg-black"
+        controls
+        playsInline
+        preload={preloadPlayback ? "metadata" : "none"}
+        onLoadedMetadata={(event) => {
+          const saved = resume.current;
+          if (!saved) return;
+          resume.current = null;
+          const video = event.currentTarget;
+          if (saved.time > 0) video.currentTime = saved.time;
+          if (saved.playing) void video.play().catch(() => undefined);
+        }}
+        aria-label="Lesson recording"
+      >
+        {data?.result && (
+          <track kind="captions" label="Automatic captions" src={`${API_BASE}/recordings/${recordingId}/captions.vtt`} />
+        )}
+      </video>
       {canStart && (data?.state === "idle" || data?.state === "failed") && (
         <Button
           variant="outline"
@@ -88,7 +104,7 @@ export function RecordingTranscription({
             {lines.length === 0 && <p className="text-muted-foreground">No matching transcript lines.</p>}
             {lines.map((line, index) => (
               <p key={index}>
-                {playback && Number.isFinite(line.start_time) && line.start_time >= 0 && (
+                {Number.isFinite(line.start_time) && line.start_time >= 0 && (
                   <button type="button" className="mr-2 rounded font-mono text-primary underline"
                     onClick={() => {
                       if (player.current) {

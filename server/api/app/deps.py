@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .db import get_db
-from .models import AuditEvent, Class, ClassParticipant, Classroom, ClassroomMembership, ClassStatus, Invitation, ParticipantRole, ParticipantStatus, RefreshToken, SchoolMember, User, UserRole, utcnow
+from .models import AuditEvent, Class, ClassParticipant, Classroom, ClassroomMembership, ClassStatus, Invitation, ParticipantRole, ParticipantStatus, RefreshToken, School, SchoolMember, User, UserRole, utcnow
 from .student_enrollment import ENROLLMENT_REQUIRED, enrollment_blocked
 from .security import constant_time_eq, decode_token
 
@@ -162,6 +162,8 @@ def get_class_for_read(db: Session, class_id: uuid.UUID, user: User | None, invi
             return klass
         if klass.status in (ClassStatus.scheduled, ClassStatus.live) and valid_invitation(db, klass, invite_token):
             return klass
+        if not user:
+            raise HTTPException(status_code=401, detail="Sign in to open this classroom session")
         raise HTTPException(status_code=403, detail="This session is available to approved classroom members only")
     if valid_invitation(db, klass, invite_token):
         return klass
@@ -175,6 +177,8 @@ def get_class_for_read(db: Session, class_id: uuid.UUID, user: User | None, invi
         )
         if member:
             return klass
+    if not user:
+        raise HTTPException(status_code=401, detail="Sign in to open this session")
     raise HTTPException(status_code=403, detail="No access to this class")
 
 
@@ -201,3 +205,13 @@ def require_host_grants(role: ParticipantRole) -> bool:
 
 def audit(db: Session, action: str, actor_id: uuid.UUID | None = None, class_id: uuid.UUID | None = None, **detail) -> None:
     db.add(AuditEvent(actor_id=actor_id, class_id=class_id, action=action, detail=detail, created_at=utcnow()))
+
+
+def school_access(db: DbSession, user: User, school_id: uuid.UUID, *, manage: bool = False):
+    school = db.get(School, school_id)
+    if user.role == UserRole.admin and school:
+        return school, True
+    member = db.get(SchoolMember, (school_id, user.id)) if school else None
+    if not school or not member or (manage and member.role != "admin"):
+        raise HTTPException(404, "School workspace not found")
+    return school, member.role == "admin"

@@ -1,4 +1,4 @@
-"""SQLAlchemy models for Gradroom."""
+"""SQLAlchemy models for Klaslane."""
 from __future__ import annotations
 
 import enum
@@ -13,6 +13,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     JSON,
     String,
     Text,
@@ -84,6 +85,9 @@ class User(Base):
     role: Mapped[UserRole] = mapped_column(Enum(UserRole, name="user_role"), default=UserRole.student, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     avatar_key: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    passkey_credential_id: Mapped[bytes | None] = mapped_column(LargeBinary)
+    passkey_public_key: Mapped[bytes | None] = mapped_column(LargeBinary)
+    passkey_sign_count: Mapped[int | None] = mapped_column(BigInteger)
     whatsapp_phone: Mapped[str | None] = mapped_column(String(16))
     totp_secret: Mapped[str | None] = mapped_column(Text)
     totp_pending: Mapped[str | None] = mapped_column(Text)
@@ -105,11 +109,15 @@ class User(Base):
 
     @property
     def two_factor_enabled(self) -> bool:
-        return bool(self.totp_secret or self.whatsapp_phone)
+        return bool(self.totp_secret or self.whatsapp_phone or self.passkey_enabled)
 
     @property
     def authenticator_enabled(self) -> bool:
         return bool(self.totp_secret)
+
+    @property
+    def passkey_enabled(self) -> bool:
+        return self.passkey_credential_id is not None
 
     @property
     def whatsapp_phone_hint(self) -> str | None:
@@ -415,6 +423,8 @@ class Recording(Base):
     file_name: Mapped[str | None] = mapped_column(String(255))
     size_bytes: Mapped[int | None] = mapped_column(BigInteger)
     duration_sec: Mapped[int | None] = mapped_column(Integer)
+    compression_pending: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    compression_source_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     started_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -423,6 +433,29 @@ class Recording(Base):
     continuation_of: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error: Mapped[str | None] = mapped_column(Text)
+
+    @property
+    def has_compact_media(self) -> bool:
+        return bool(self.file_name and self.file_name.endswith(("-compact.mp4", "-compact.webm")))
+
+    @property
+    def original_media_name(self) -> str:
+        filename = self.file_name or f"{self.id}.mp4"
+        if not self.has_compact_media:
+            return filename
+        stem, suffix = filename.rsplit(".", 1)
+        return f"{stem.removesuffix('-compact')}.{suffix}"
+
+    @property
+    def compact_media_name(self) -> str:
+        stem, suffix = self.original_media_name.rsplit(".", 1)
+        return f"{stem}-compact.{suffix}"
+
+    @property
+    def original_media_key(self) -> str | None:
+        if self.object_key and self.has_compact_media:
+            return f"{self.object_key.removesuffix('-compact.mp4')}.mp4"
+        return self.object_key
 
 
 class CallHealthEvent(Base):
@@ -464,7 +497,16 @@ class LoginChallenge(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
+    passkey_challenge: Mapped[bytes | None] = mapped_column(LargeBinary)
 
+
+class PasskeySetup(Base):
+    __tablename__ = "passkey_setups"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    session_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("refresh_tokens.id", ondelete="CASCADE"))
+    challenge: Mapped[bytes] = mapped_column(LargeBinary)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class WhatsAppCode(Base):
@@ -506,19 +548,6 @@ class FirefliesJob(Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     result: Mapped[dict | None] = mapped_column(JSONB)
     error: Mapped[str | None] = mapped_column(Text)
-
-
-class MeetingRequest(Base):
-    __tablename__ = "meeting_requests"
-
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
-    student_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    classroom_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("classrooms.id", ondelete="CASCADE"))
-    meeting_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("classes.id", ondelete="SET NULL"), unique=True)
-    duration_min: Mapped[int] = mapped_column(Integer)
-    state: Mapped[str] = mapped_column(String(16), default="pending", index=True)
-    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
 
 
 class AttendancePresence(Base):

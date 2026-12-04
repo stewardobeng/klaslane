@@ -1,6 +1,6 @@
 /** Session store: current user plus participant session for a live room. */
 import { useSyncExternalStore } from "react";
-import { api, ApiError, type JoinResult, type User, type VerificationMethod } from "./api";
+import { api, ApiError, type JoinResult, type User, type CodeVerificationMethod } from "./api";
 import { readCallPreferences, rememberCallPreferences } from "./call-preferences";
 
 type State = {
@@ -87,19 +87,28 @@ export function watchBrowserSession(onSignOut: () => void) {
   };
 }
 
-export async function signIn(email: string, password: string, classroomCode?: string) {
+export async function signIn(email: string, password: string, classroomCode?: string, name?: string) {
   set({ error: null });
   const result = await api.login({
     email,
     password,
+    ...(name ? { name } : {}),
     ...(classroomCode ? { classroom_code: classroomCode } : {}),
   });
   if ("user" in result) completeSignIn(result.user);
   return result;
 }
 
-export async function verifySignIn(challenge: string, code: string, method?: VerificationMethod) {
+export async function verifySignIn(challenge: string, code: string, method?: CodeVerificationMethod) {
   const { user } = await api.verifyLogin(challenge, code, method);
+  completeSignIn(user);
+}
+
+export async function verifyPasskeySignIn(challenge: string) {
+  const { startAuthentication } = await import("@simplewebauthn/browser");
+  const optionsJSON = await api.loginPasskeyOptions(challenge);
+  const credential = await startAuthentication({ optionsJSON });
+  const { user } = await api.verifyLoginPasskey(challenge, credential);
   completeSignIn(user);
 }
 

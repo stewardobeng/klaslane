@@ -1,3 +1,4 @@
+import { NotificationBadge } from "@/components/app/NotificationBadge";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { enableRoomMicrophone, microphoneCapture, microphoneMode } from "@/lib/call-audio";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -143,7 +144,10 @@ const reactionsList = [
 
 export const Route = createFileRoute("/room/$id")({
   head: () => ({ meta: [{ title: "Live class — Klaslane" }] }),
-  component: RoomPage,
+  component: () => {
+    const { id } = Route.useParams();
+    return <RoomPage key={id} />;
+  },
 });
 
 function RecordingTimer({ recording }: { recording: Recording }) {
@@ -324,6 +328,7 @@ type CallButtonProps = {
   tone?: "default" | "active" | "muted" | "danger";
   disabled?: boolean;
   pressed?: boolean;
+  unread?: number;
 };
 
 function CallButton({
@@ -333,6 +338,7 @@ function CallButton({
   tone = "default",
   disabled,
   pressed,
+  unread = 0,
 }: CallButtonProps) {
   const colors = {
     default: "border-input bg-card text-foreground hover:bg-muted",
@@ -347,12 +353,13 @@ function CallButton({
       type="button"
       onClick={onClick}
       disabled={disabled}
-      aria-label={label}
+      aria-label={unread ? `${label}, ${unread} unread` : label}
       aria-pressed={pressed}
       title={label}
-      className={`grid size-10 shrink-0 place-items-center rounded-lg border transition-colors disabled:border-input disabled:bg-muted disabled:text-muted-foreground min-[380px]:size-11 sm:size-12 ${tone === "danger" ? "min-[380px]:w-14 sm:w-[68px]" : ""} ${colors[tone]}`}
+      className={`relative grid size-10 shrink-0 place-items-center rounded-lg border transition-colors disabled:border-input disabled:bg-muted disabled:text-muted-foreground min-[380px]:size-11 sm:size-12 ${tone === "danger" ? "min-[380px]:w-14 sm:w-[68px]" : ""} ${colors[tone]}`}
     >
       <Icon className="size-5" />
+      <NotificationBadge count={unread} className="absolute -top-1 -right-1" />
     </button>
   );
 }
@@ -383,10 +390,14 @@ function RoomPage() {
     panel: RoomPanel;
   }>();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const seenChatEvents = useRef(new Set<string>());
+  const chatOpen = useRef(false);
+  const [unreadChat, setUnreadChat] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
   const [hands, setHands] = useState<HandEntry[]>([]);
   const [presentIds, setPresentIds] = useState<string[]>([]);
   const [waiting, setWaiting] = useState<Participant[]>([]);
+  const notifiedWaiting = useRef(new Set<string>());
   const [admissionAction, setAdmissionAction] = useState(false);
   const [reactions, setReactions] = useState<{ id: number; emoji: string; name: string }[]>([]);
   const [toolbarPicker, setToolbarPicker] = useState<ToolbarPicker | null>(null);
@@ -438,6 +449,11 @@ function RoomPage() {
       ? (presentationControls?.panel ?? "none")
       : "none"
     : roomPanel;
+
+  useEffect(() => {
+    chatOpen.current = panel === "chat";
+    if (chatOpen.current) setUnreadChat([]);
+  }, [panel]);
 
   useEffect(() => () => window.clearTimeout(pickerCloseTimer.current), []);
 
@@ -502,6 +518,7 @@ function RoomPage() {
 
   const ptoken = join?.participant_token ?? "";
   const isHost = join?.is_host ?? false;
+  const ownsRoom = Boolean(isHost && klass && join?.participant.identity === `u-${klass.host_id}`);
   const screenShareKey = ["screen-share", id, ptoken] as const;
   const { data: share } = useQuery({
     queryKey: screenShareKey,
@@ -577,22 +594,54 @@ function RoomPage() {
       return;
     }
     let disposed = false;
-    api
-      .participants(id)
-      .then((participants) => {
+    async function refreshWaiting() {
+      try {
+        const participants = await api.participants(id);
         if (!disposed) {
-          setWaiting(
-            participants.filter(
-              (person) => person.status === "waiting" && presentIds.includes(person.id),
-            ),
-          );
+          setWaiting(participants.filter(
+            (person) => person.status === "waiting" && presentIds.includes(person.id),
+          ));
         }
-      })
-      .catch(() => undefined);
+      } catch {
+        // Keep the last queue while the API or connection recovers.
+      }
+    }
+    void refreshWaiting();
+    const timer = window.setInterval(refreshWaiting, 5000);
     return () => {
       disposed = true;
+      window.clearInterval(timer);
     };
   }, [id, isHost, presentIds]);
+
+  useEffect(() => {
+    if (!ownsRoom) return;
+    const arrivals = waiting.filter((person) => !notifiedWaiting.current.has(person.id));
+    notifiedWaiting.current = new Set(waiting.map((person) => person.id));
+    if (!arrivals.length) {
+      if (!waiting.length) toast.dismiss(`waiting-room-${id}`);
+      return;
+    }
+    toast(
+      waiting.length === 1 ? `${arrivals[0]?.display_name} is waiting to join` : `${waiting.length} people are waiting to join`,
+      {
+        id: `waiting-room-${id}`,
+        duration: Infinity,
+        closeButton: true,
+        action: {
+          label: "View lobby",
+          onClick: () => {
+            setRoomPanel("people");
+            if (immersiveTrack) setPresentationControls({ track: immersiveTrack, panel: "people" });
+          },
+        },
+      },
+    );
+  }, [id, ownsRoom, waiting, immersiveTrack]);
+
+  useEffect(() => () => {
+    toast.dismiss(`waiting-room-${id}`);
+  }, [id]);
 
   /* ---------- livekit ---------- */
   useEffect(() => {
@@ -838,13 +887,21 @@ function RoomPage() {
 
   function handleEvent(e: RealtimeEvent) {
     switch (e.type) {
-      case "chat":
+      case "chat": {
+        const message = e.message;
+        if (seenChatEvents.current.has(message.id)) break;
+        seenChatEvents.current.add(message.id);
         setMessages((prev) =>
-          prev.some((message) => message.id === e.message.id) ? prev : [...prev, e.message],
+          prev.some((item) => item.id === message.id) ? prev : [...prev, message],
         );
+        const own = message.participant_id === join?.participant.id ||
+          (message.user_id && join?.participant.identity === `u-${message.user_id}`);
+        if (!own && !chatOpen.current) setUnreadChat((current) => [...current, message.id]);
         break;
+      }
       case "chat_deleted":
         setMessages((prev) => prev.filter((message) => message.id !== e.message_id));
+        setUnreadChat((current) => current.filter((messageId) => messageId !== e.message_id));
         break;
       case "presence":
         if (e.roster) setPresentIds(e.roster.map((person) => person.participant_id));
@@ -2343,6 +2400,7 @@ function RoomPage() {
             <CallButton
               label="Chat"
               icon={MessageSquare}
+              unread={panel === "chat" ? 0 : unreadChat.length}
               pressed={panel === "chat"}
               onClick={() => togglePanel("chat")}
             />
@@ -2520,10 +2578,12 @@ function RoomPage() {
                 type="button"
                 onClick={() => togglePanel(key)}
                 aria-expanded={panel === key}
+                aria-label={key === "chat" && unreadChat.length && panel !== "chat" ? `Chat, ${unreadChat.length} unread` : label}
                 aria-controls={panel === key ? "room-panel" : undefined}
                 className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold transition-colors lg:h-11 ${panel === key ? "border-primary bg-primary text-primary-foreground hover:bg-primary-hover" : "border-input bg-card text-foreground hover:bg-muted"}`}
               >
                 <Icon className="size-4" /> {label}
+                {key === "chat" && panel !== "chat" && <NotificationBadge count={unreadChat.length} />}
                 {key === "people" && (
                   <span className="text-[10px] tabular-nums">{tiles.length}</span>
                 )}

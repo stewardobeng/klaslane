@@ -34,6 +34,28 @@ describe("browser authentication", () => {
     expect(requests.mock.calls.filter(([url]) => url.endsWith("/auth/refresh"))).toHaveLength(1);
   });
 
+  it("renews an expired session before reporting a real classroom access denial", async () => {
+    document.cookie = "gr_csrf=test-csrf; Path=/";
+    let renewed = false;
+    const requests = vi.fn(async (url: string) => {
+      if (url.endsWith("/auth/refresh")) {
+        renewed = true;
+        return Response.json({});
+      }
+      return renewed
+        ? Response.json({ detail: "This session is available to approved classroom members only" }, { status: 403 })
+        : Response.json({ detail: "Sign in to open this classroom session" }, { status: 401 });
+    });
+    vi.stubGlobal("fetch", requests);
+
+    await expect(api.klass("session")).rejects.toMatchObject({ status: 403 });
+    expect(requests.mock.calls.map(([url]) => url)).toEqual([
+      "/api/v1/classes/session",
+      "/api/v1/auth/refresh",
+      "/api/v1/classes/session",
+    ]);
+  });
+
   it("does not try renewal for a rejected sign-in or an anonymous visitor", async () => {
     const requests = vi.fn(async () => Response.json({ detail: "Unauthorized" }, { status: 401 }));
     vi.stubGlobal("fetch", requests);

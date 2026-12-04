@@ -9,10 +9,10 @@ POSTGRES_PASSWORD=$(openssl rand -hex 24)
 JWT_SECRET=$(openssl rand -hex 24)
 LIVEKIT_API_KEY=gradroomlk
 LIVEKIT_API_SECRET=$(openssl rand -hex 24)
-LIVEKIT_PUBLIC_URL=wss://gradroom.steprotech.com
-PUBLIC_ORIGIN=https://gradroom.steprotech.com
+LIVEKIT_PUBLIC_URL=wss://klaslane.steprotech.com
+PUBLIC_ORIGIN=https://klaslane.steprotech.com
 COOKIE_SECURE=true
-ADMIN_EMAIL=admin@gradroom.steprotech.com
+ADMIN_EMAIL=admin@klaslane.steprotech.com
 ADMIN_PASSWORD=$(openssl rand -hex 24)
 SEED_DEMO=true
 EOF

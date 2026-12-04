@@ -1,0 +1,9 @@
+[Unit]
+Description=Adjust Klaslane recording compressor CPU for live sessions
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/klaslane-stack
+ExecStart=/usr/local/sbin/klaslane-recording-compressor-cpu
+TimeoutStartSec=12s

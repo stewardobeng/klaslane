@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import secrets
 import uuid
-from datetime import timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response, status
@@ -12,7 +11,6 @@ from livekit.api import TrackSource, TwirpError
 from sqlalchemy import func, or_, select
 
 from .attendance import freeze_roster, start_tracking
-from .meeting_requests import claim, finish_permission
 
 from .. import livekit_pool, livekit_svc, screen_sharing
 from ..avatars import avatar_response
@@ -30,15 +28,16 @@ from ..deps import (
     get_class_for_read,
     get_managed_class,
     require_school_for_session,
+    school_access,
     valid_invitation,
 )
 from ..models import (
     Class,
     ClassParticipant,
     ClassStatus,
+    Classroom,
     ClassroomMembership,
     Invitation,
-    MeetingRequest,
     ParticipantRole,
     ParticipantStatus,
     User,
@@ -93,8 +92,15 @@ def _to_out(db, klass: Class, user: User | None) -> ClassOut:
 
 
 @router.get("", response_model=list[ClassOut])
-def list_classes(user: CurrentUser, db: DbSession, scope: str = Query("mine", pattern="^(mine|upcoming|past|all|joined)$")):
+def list_classes(
+    user: CurrentUser, db: DbSession,
+    scope: str = Query("mine", pattern="^(mine|upcoming|past|all|joined)$"),
+    school_id: uuid.UUID | None = None,
+):
     q = select(Class)
+    if school_id is not None:
+        school_access(db, user, school_id)
+        q = q.join(Classroom, Classroom.id == Class.classroom_id).where(Classroom.school_id == school_id)
     if scope == "all" and user.role == UserRole.admin:
         pass
     elif scope == "joined":
@@ -150,7 +156,8 @@ def create_class(payload: ClassCreateIn, user: CurrentUser, db: DbSession) -> Cl
 
 @router.post("/meetings", response_model=ClassOut, status_code=201)
 def create_meeting(payload: MeetingCreateIn, user: CurrentUser, db: DbSession) -> ClassOut:
-    grant = claim(db, user)
+    if user.role == UserRole.student:
+        raise HTTPException(403, "Only instructors and administrators can start meetings")
     meeting = Class(
         mediasoup_enabled=settings.mediasoup_default_enabled,
         title=payload.title.strip() or "Meeting",
@@ -161,14 +168,9 @@ def create_meeting(payload: MeetingCreateIn, user: CurrentUser, db: DbSession) -
         waiting_room=False,
         is_meeting=True,
         allow_guests=True,
-        duration_min=grant.duration_min if grant else 60,
+        duration_min=60,
     )
     db.add(meeting)
-    if grant:
-        db.flush()
-        grant.meeting_id = meeting.id
-        grant.state = "used"
-        grant.expires_at = utcnow() + timedelta(minutes=grant.duration_min)
     db.commit()
     return _to_out(db, meeting, user)
 
@@ -207,7 +209,11 @@ def get_class(
             raise HTTPException(status_code=403, detail="Participant session belongs to a different room")
     else:
         klass = get_class_for_read(db, class_id, user, invite)
-    return _to_out(db, klass, user)
+    result = _to_out(db, klass, user)
+    if user and user.role == UserRole.student and klass.classroom_id:
+        classroom = db.get(Classroom, klass.classroom_id)
+        result.school_id = classroom.school_id if classroom else None
+    return result
 
 
 @router.patch("/{class_id}", response_model=ClassOut)
@@ -491,13 +497,10 @@ async def join_class(
     _check_joinable(klass, is_host)
     if klass.status == ClassStatus.scheduled:
         require_school_for_session(db, klass)
-    grant = db.scalar(select(MeetingRequest).where(MeetingRequest.meeting_id == class_id))
-    if grant and (grant.state != "used" or grant.expires_at <= utcnow()):
-        raise HTTPException(409, "Meeting permission has ended")
-    if klass.is_meeting and klass.status == ClassStatus.scheduled and not grant:
+    if klass.is_meeting and klass.status == ClassStatus.scheduled:
         owner = db.get(User, klass.host_id)
         if owner and owner.role == UserRole.student:
-            raise HTTPException(403, "Student meetings require a new approved request")
+            raise HTTPException(403, "Only instructors and administrators can start meetings")
     if payload.invite_token and not klass.classroom_id:
         invitation = valid_invitation(db, klass, payload.invite_token)
         if not invitation:
@@ -845,7 +848,6 @@ async def mute_all(class_id: uuid.UUID, user: CurrentUser, db: DbSession):
 @router.post("/{class_id}/end")
 async def end_class(class_id: uuid.UUID, user: CurrentUser, db: DbSession):
     klass = get_managed_class(db, class_id, user)
-    finish_permission(db, klass.id)
     audit(db, "class.ended", actor_id=user.id, class_id=klass.id)
     await close_class(db, klass)
     return {"status": "ended"}

@@ -163,7 +163,7 @@ const server = createServer(async (request, response) => {
     }
     if (request.method === 'GET' && path.startsWith('/download/')) {
       const ticket = archiveTickets.get(path.split('/').at(-1));
-      if (!ticket || Date.now() > ticket.expires || !peers.has(ticket.peerToken)) {
+      if (!ticket || ticket.roomId !== 'trial' || Date.now() > ticket.expires || !peers.has(ticket.peerToken)) {
         throw error(404, 'Recording link expired');
       }
       const file = await archiveFile(ticket.roomId, ticket.recordingId);
@@ -333,10 +333,12 @@ const server = createServer(async (request, response) => {
       }
       case '/archive/list':
         if (!peer.isHost) throw error(403, 'Host permission required');
+        if (peer.room.id !== 'trial') throw error(409, 'Open class history for saved recordings');
         reply(await listArchives(peer.room.id));
         break;
       case '/archive/download': {
         if (!peer.isHost) throw error(403, 'Host permission required');
+        if (peer.room.id !== 'trial') throw error(409, 'Open class history for saved recordings');
         try { await archiveFile(peer.room.id, data.id); }
         catch { throw error(404, 'Recording unavailable'); }
         for (const [id, item] of archiveTickets) {

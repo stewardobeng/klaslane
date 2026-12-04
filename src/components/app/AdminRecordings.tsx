@@ -4,7 +4,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { StatusPill } from "@/components/app/AppShell";
 import { Button } from "@/components/ui/button";
-import { api, formatBytes, formatWhen, type AdminRecording } from "@/lib/api";
+import { api, formatBytes, formatWhen, hasRecordingMedia, type AdminRecording } from "@/lib/api";
 
 const recordingsKey = ["admin", "recordings"] as const;
 const systemUsageKey = ["admin", "system-usage"] as const;
@@ -152,7 +152,7 @@ export function AdminRecordings() {
               </p>
             </div>
             <StatusPill status={recording.status} />
-            {recording.status === "completed" && (
+            {hasRecordingMedia(recording) && (
               <a
                 href={`/api/v1/recordings/${recording.id}/file`}
                 target="_blank"

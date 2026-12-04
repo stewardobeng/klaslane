@@ -1,0 +1,16 @@
+[Unit]
+Description=Klaslane mediasoup TURN relay
+After=network-online.target docker.service caddy.service
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+ExecStartPre=/usr/local/sbin/klaslane-sync-turn-tls
+ExecStart=/usr/bin/docker run --rm --name klaslane-turn --network host --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --memory 256m --cpus 0.75 -v /run/klaslane-turn:/run/klaslane-turn:ro klaslane-turn:4.7.0 -c /run/klaslane-turn/turnserver.conf --pidfile=/tmp/turnserver.pid
+ExecStop=/usr/bin/docker stop -t 5 klaslane-turn
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

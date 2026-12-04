@@ -9,7 +9,7 @@ import secrets
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from weakref import WeakValueDictionary
 
 from livekit import api
@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from .. import livekit_svc
 from ..config import settings
 from ..deps import AdminUser, CurrentUser, DbSession, _user_from_token, audit, can_manage, get_class_for_read, get_managed_class
-from ..livekit_connection import LOCAL_ID, class_connection, delete_recording_object, recording_connection, recording_download_url, _recording_storage_client
+from ..livekit_connection import LOCAL_ID, class_connection, delete_recording_object, recording_connection, recording_file_url, _recording_storage_client
 from ..models import (
     CallHealthEvent,
     Class,
@@ -39,6 +39,7 @@ from ..models import (
     utcnow,
 )
 from ..recording_publication import _delete_part_files, queue_publication
+from ..recording_compression import delete_compression_source
 from ..schemas import AdminRecordingOut, RecordingOut
 from ..tokens import ParticipantContext, resolve_participant
 from ..ws import hub
@@ -119,7 +120,8 @@ def register_mediasoup_archive(
         id=payload.id,
         class_id=klass.id,
         started_by=klass.host_id,
-        status=RecordingStatus.completed,
+        status=RecordingStatus.processing if settings.recording_compression_enabled else RecordingStatus.completed,
+        compression_pending=settings.recording_compression_enabled,
         file_name=filename,
         started_at=payload.started_at,
         ended_at=payload.ended_at,
@@ -186,6 +188,8 @@ def delete_recording(db: Session, recording_id: uuid.UUID, user: User, *, commit
         for part in db.scalars(select(Recording).where(Recording.capture_group == rec.id)).all():
             _delete_part_files(part, Path(settings.recordings_dir), storage, client)
             db.delete(part)
+        if rec.compression_source_expires_at:
+            delete_compression_source(rec, storage)
         if rec.object_key:
             if not storage:
                 raise RuntimeError("Recording storage is unavailable")
@@ -415,8 +419,10 @@ def download_recording(
     db: DbSession,
     x_participant_token: Annotated[str | None, Header(alias="X-Participant-Token")] = None,
     pt: Annotated[str | None, Query()] = None,
+    version: Annotated[Literal["original", "compact"] | None, Query()] = None,
+    inline: bool = False,
 ):
-    """Download a recording.
+    """Serve a recording for download or browser playback.
 
     A plain browser download link only carries the session cookie, so this accepts either a
     signed-in user (host, admin or an admitted participant of that class) or an in-room
@@ -459,21 +465,37 @@ def download_recording(
     if not allowed:
         raise HTTPException(status_code=403, detail="You do not have access to this recording")
 
-    if not rec.file_name:
+    if not rec.file_name or rec.status not in (RecordingStatus.processing, RecordingStatus.completed):
         raise HTTPException(status_code=409, detail="Recording is still being processed")
-    if rec.object_key:
+    filename, object_key = rec.file_name, rec.object_key
+    compact = rec.has_compact_media
+    if not version and (compact or rec.compression_pending) and not object_key:
+        # A versioned path keeps subsequent byte-range requests on the same local file.
+        query = request.url.include_query_params(version="compact" if compact else "original").query
+        return RedirectResponse(f"{request.url.path}?{query}", status_code=307, headers={"Cache-Control": "no-store"})
+    if version == "original" and compact:
+        if not rec.compression_source_expires_at or rec.compression_source_expires_at <= utcnow():
+            raise HTTPException(status_code=410, detail="Open the recording again for the current file")
+        filename, object_key = rec.original_media_name, rec.original_media_key
+    if version == "compact" and not compact:
+        raise HTTPException(status_code=404, detail="Compressed recording is not available")
+    if object_key:
         storage = recording_connection(db, rec, klass).storage
         if not storage:
             raise HTTPException(status_code=503, detail="Recording storage is unavailable")
         try:
-            url = recording_download_url(storage, rec.object_key, rec.file_name)
+            url = recording_file_url(storage, object_key, filename, inline=inline)
         except Exception:
-            raise HTTPException(status_code=503, detail="Could not create a recording download link") from None
+            raise HTTPException(status_code=503, detail="Could not open the recording from storage") from None
         return RedirectResponse(url, status_code=307, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
-    path = Path(settings.recordings_dir) / rec.file_name
+    path = Path(settings.recordings_dir) / filename
     if not path.exists():
         raise HTTPException(status_code=410, detail="Recording file missing on disk")
-    return FileResponse(path, media_type="video/webm" if path.suffix == ".webm" else "video/mp4", filename=rec.file_name)
+    return FileResponse(
+        path, media_type="video/webm" if path.suffix == ".webm" else "video/mp4", filename=filename,
+        content_disposition_type="inline" if inline else "attachment",
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 def resolve_recording_path(name: str) -> Path | None:

@@ -1,4 +1,4 @@
-"""Gradroom API application entrypoint."""
+"""Klaslane API application entrypoint."""
 from __future__ import annotations
 
 import asyncio
@@ -20,12 +20,12 @@ from sqlalchemy import text
 
 from .config import settings
 from .db import Base, engine
-from .routers import admin, onboarding_admin, assignments, attendance, auth, call_health, classes, classrooms, fireflies, livekit_admin, meeting_requests, profile, recording_template, recordings, room, school_sso, schools, webhooks, ws_router
+from .routers import admin, onboarding_admin, assignments, attendance, auth, call_health, classes, classrooms, fireflies, livekit_admin, profile, recording_template, recordings, room, school_sso, schools, webhooks, ws_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("gradroom")
 
-app = FastAPI(title="Gradroom API", version="1.0.0", docs_url="/api/v1/docs", openapi_url="/api/v1/openapi.json")
+app = FastAPI(title="Klaslane API", version="1.0.0", docs_url="/api/v1/docs", openapi_url="/api/v1/openapi.json")
 
 app.add_middleware(
     CORSMiddleware,
@@ -36,7 +36,7 @@ app.add_middleware(
 )
 
 API = "/api/v1"
-for r in (auth.router, profile.router, classes.router, classrooms.router, room.router, recordings.router, webhooks.router, ws_router.router, admin.router, onboarding_admin.router, livekit_admin.router, fireflies.router, attendance.router, meeting_requests.router, assignments.router, call_health.router, schools.router, school_sso.router):
+for r in (auth.router, profile.router, classes.router, classrooms.router, room.router, recordings.router, webhooks.router, ws_router.router, admin.router, onboarding_admin.router, livekit_admin.router, fireflies.router, attendance.router, assignments.router, call_health.router, schools.router, school_sso.router):
     app.include_router(r, prefix=API)
 app.include_router(recording_template.router)
 app.include_router(recording_template.public_router, prefix=API)
@@ -98,6 +98,9 @@ def on_startup() -> None:
             "ADD COLUMN IF NOT EXISTS totp_pending_until timestamptz, "
             "ADD COLUMN IF NOT EXISTS totp_last_step bigint, ADD COLUMN IF NOT EXISTS recovery_hashes jsonb, "
             "ADD COLUMN IF NOT EXISTS whatsapp_phone varchar(16), "
+            "ADD COLUMN IF NOT EXISTS passkey_credential_id bytea, "
+            "ADD COLUMN IF NOT EXISTS passkey_public_key bytea, "
+            "ADD COLUMN IF NOT EXISTS passkey_sign_count bigint, "
             "ADD COLUMN IF NOT EXISTS classroom_enrollment_deadline timestamptz"
         ))
         connection.execute(text(
@@ -147,7 +150,14 @@ def on_startup() -> None:
             "ADD COLUMN IF NOT EXISTS paused_at timestamptz, "
             "ADD COLUMN IF NOT EXISTS elapsed_before_sec integer NOT NULL DEFAULT 0, "
             "ADD COLUMN IF NOT EXISTS continuation_of uuid, "
-            "ADD COLUMN IF NOT EXISTS capture_group uuid"
+            "ADD COLUMN IF NOT EXISTS capture_group uuid, "
+            "ADD COLUMN IF NOT EXISTS compression_pending boolean NOT NULL DEFAULT false, "
+            "ADD COLUMN IF NOT EXISTS compression_source_expires_at timestamptz"
+        ))
+        connection.execute(text("ALTER TABLE login_challenges ADD COLUMN IF NOT EXISTS passkey_challenge bytea"))
+        connection.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_passkey_credential_id "
+            "ON users (passkey_credential_id) WHERE passkey_credential_id IS NOT NULL"
         ))
         connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_whatsapp_phone ON users (whatsapp_phone) WHERE whatsapp_phone IS NOT NULL"))
         connection.execute(text(
@@ -182,15 +192,16 @@ def stop_fireflies() -> None:
 
 
 @app.on_event("startup")
-async def start_meeting_expiry() -> None:
+async def start_recording_workers() -> None:
+    from .recording_compression import broadcast_ready_recordings
     from .recording_publication import publication_worker
-    app.state.meeting_expiry = asyncio.create_task(meeting_requests.expiry_worker())
     app.state.recording_publication = asyncio.create_task(publication_worker())
+    app.state.recording_ready = asyncio.create_task(broadcast_ready_recordings())
     app.state.cloud_recordings = asyncio.create_task(webhooks.reconcile_cloud_recordings())
 
 
 @app.on_event("shutdown")
-async def stop_meeting_expiry() -> None:
-    app.state.meeting_expiry.cancel()
+async def stop_recording_workers() -> None:
     app.state.recording_publication.cancel()
     app.state.cloud_recordings.cancel()
+    app.state.recording_ready.cancel()

@@ -1,3 +1,4 @@
+import { NotificationBadge } from "@/components/app/NotificationBadge";
 import { PrivateNotes } from "@/components/app/PrivateNotes";
 import { ClassroomAssignments } from "@/components/app/ClassroomAssignments";
 import { ClassroomAttendance } from "@/components/app/AttendanceReport";
@@ -40,6 +41,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { api, formatWhen, type Klass } from "@/lib/api";
 import { useSession } from "@/lib/session";
+import { useStudentSchoolForContent } from "@/lib/student-school";
 import { openLobbyInTab, openSessionTab } from "@/lib/session-tab";
 
 const classroomSections = [
@@ -80,6 +82,7 @@ function ClassroomPage() {
     refetchInterval: 8000,
     retry: false,
   });
+  useStudentSchoolForContent(detail.data?.classroom.school_id);
   const [dialog, setDialog] = useState<"session" | "resource" | "edit" | "edit-session" | null>(
     null,
   );
@@ -243,6 +246,7 @@ function ClassroomPage() {
   }
   const { classroom, sessions, resources, members } = detail.data;
   const manages = classroom.membership === "host";
+  const pendingRequests = manages ? members.filter((member) => member.status === "pending").length : 0;
   const canStartSessions = manages && !classroom.requires_school;
 
   const sections = classroomSections.filter((section) => manages || !section.management);
@@ -269,10 +273,12 @@ function ClassroomPage() {
                   params={{ id }}
                   search={{ section }}
                   aria-current={activeSection === section ? "page" : undefined}
+                  aria-label={section === "members" && pendingRequests ? `${label}, ${pendingRequests} pending` : undefined}
                   className={`flex h-full min-h-11 items-center gap-2 rounded-lg px-2 py-2 text-sm leading-snug font-medium transition-colors sm:px-3 lg:min-h-9 ${activeSection === section ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}
                 >
                   <Icon className="size-4 shrink-0" aria-hidden="true" />
                   {label}
+                  {section === "members" && <NotificationBadge count={pendingRequests} className="ml-auto" />}
                 </Link>
               </li>
             ))}

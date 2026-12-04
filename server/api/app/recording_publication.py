@@ -58,7 +58,7 @@ def finish_room_capture(db, klass: Class) -> list[tuple[str, Connection]]:
 
 
 def _delete_part_files(part: Recording, root: Path, storage, client) -> None:
-    if part.recording_provider_id not in (None, LOCAL_ID) and part.object_key and client:
+    if part.object_key and part.object_key.endswith(".m3u8") and client:
         prefix = part.object_key.rsplit("/", 1)[0] + "/"
         for page in client.get_paginator("list_objects_v2").paginate(Bucket=storage["bucket"], Prefix=prefix):
             objects = [{"Key": item["Key"]} for item in page.get("Contents", [])]
@@ -117,7 +117,7 @@ def _assemble(db, publication: Recording, parts: list[Recording]) -> None:
         names = []
         for index, part in enumerate(complete):
             destination = directory / f"part-{index}.mp4"
-            if client and part.recording_provider_id not in (None, LOCAL_ID):
+            if client and part.object_key and part.object_key.endswith(".m3u8"):
                 _download_cloud_part(part, destination, directory, storage, client)
             elif client and part.object_key:
                 client.download_file(storage["bucket"], part.object_key, str(destination))
@@ -152,7 +152,9 @@ def _assemble(db, publication: Recording, parts: list[Recording]) -> None:
         else:
             os.replace(output, root / filename)
     publication.file_name = filename
-    publication.status = RecordingStatus.completed
+    publication.compression_pending = settings.recording_compression_enabled
+    if not publication.compression_pending:
+        publication.status = RecordingStatus.completed
     publication.ended_at = utcnow()
     db.commit()
 
@@ -169,11 +171,14 @@ def _assemble(db, publication: Recording, parts: list[Recording]) -> None:
 def _publish_one(*, cloud_only: bool):
     part = aliased(Recording)
     provider = Recording.recording_provider_id
-    queue = provider != LOCAL_ID if cloud_only else or_(provider.is_(None), provider == LOCAL_ID)
+    queue = provider != LOCAL_ID if cloud_only else True
+    if not cloud_only and settings.recording_publication_local_only:
+        queue = or_(provider.is_(None), provider == LOCAL_ID)
     with SessionLocal() as db:
         publication = db.scalar(
             select(Recording).where(
                 Recording.status == RecordingStatus.processing,
+                Recording.file_name.is_(None),
                 queue,
                 exists(select(part.id).where(part.capture_group == Recording.id)),
                 ~exists(select(part.id).where(part.capture_group == Recording.id, part.status.in_(IN_PROGRESS))),
@@ -187,7 +192,7 @@ def _publish_one(*, cloud_only: bool):
         room_id, recording_id = str(publication.class_id), str(publication.id)
         try:
             _assemble(db, publication, parts)
-            return room_id, recording_id, "ready"
+            return room_id, recording_id, "processing" if publication.compression_pending else "ready"
         except Exception:
             db.rollback()
             logger.exception("Could not publish recording %s", recording_id)

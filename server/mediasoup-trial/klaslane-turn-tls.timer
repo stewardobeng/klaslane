@@ -1,5 +1,5 @@
 [Unit]
-Description=Check for Chalkline TLS certificate renewals
+Description=Check for Klaslane TLS certificate renewals
 
 [Timer]
 OnCalendar=hourly

@@ -29,6 +29,7 @@ import {
 } from "@/components/ui/sheet";
 import { accountRoleLabel, api, type User } from "@/lib/api";
 import { loadSession, signOut, useSession } from "@/lib/session";
+import { useStudentSchool } from "@/lib/student-school";
 
 export type DashboardAction = "classroom" | "enroll" | "meeting";
 export type WorkspaceView = "overview" | "classrooms" | "meetings" | "schools";
@@ -89,10 +90,14 @@ export function AppShell({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [menuOpen, setMenuOpen] = useState(false);
+  const studentSchool = useStudentSchool();
+  const isStudent = user?.role === "student";
+  const schoolId = studentSchool.activeSchool?.id;
+  const showNotifications = Boolean(user && (!isStudent || schoolId));
   const schools = useQuery({
     queryKey: ["schools", user?.id],
     queryFn: api.schools,
-    enabled: Boolean(user && user.role !== "admin"),
+    enabled: user?.role === "instructor",
     refetchInterval: 30_000,
   });
 
@@ -111,12 +116,22 @@ export function AppShell({
       view={active}
       user={user}
       roleLabel={
-        user.role !== "admin" && schools.isPending
+        user.role === "instructor" && schools.isPending
           ? null
-          : accountRoleLabel(user.role, schools.data?.some((school) => school.manages) ?? false)
+          : accountRoleLabel(user.role, user.role === "instructor" && (schools.data?.some((school) => school.manages) ?? false))
       }
       canTeach={user.role === "instructor" || user.role === "admin"}
       onNavigate={() => setMenuOpen(false)}
+      onSchoolChange={(id) => {
+        studentSchool.selectSchool(id);
+        setMenuOpen(false);
+        if (!onAction) {
+          void navigate({
+            to: "/dashboard",
+            search: active === "classrooms" ? { view: "classrooms" } : {},
+          });
+        }
+      }}
       onAction={(action) => {
         setMenuOpen(false);
         if (onAction) onAction(action);
@@ -142,7 +157,7 @@ export function AppShell({
         <div className="flex items-center justify-between gap-2 px-4 pt-7 pb-8">
           <Logo />
           <div className="flex items-center gap-1">
-            {user && <AssignmentNotifications userId={user.id} />}
+            {user && showNotifications && <AssignmentNotifications key={schoolId} userId={user.id} schoolId={schoolId} />}
             <ThemeToggle className="size-9 shrink-0" />
           </div>
         </div>
@@ -152,7 +167,7 @@ export function AppShell({
         <header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-sidebar-border bg-sidebar px-4 lg:hidden">
           <Logo />
           <div className="flex items-center gap-2">
-          {user && <AssignmentNotifications userId={user.id} />}
+          {user && showNotifications && <AssignmentNotifications key={schoolId} userId={user.id} schoolId={schoolId} />}
           <ThemeToggle />
           <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
             <SheetTrigger asChild>
@@ -201,6 +216,7 @@ function WorkspaceSidebar({
   roleLabel,
   canTeach,
   onNavigate,
+  onSchoolChange,
   onAction,
   onSignOut,
 }: {
@@ -209,15 +225,37 @@ function WorkspaceSidebar({
   roleLabel: string | null;
   canTeach: boolean;
   onNavigate: () => void;
+  onSchoolChange: (id: string) => void;
   onAction: (action: DashboardAction) => void;
   onSignOut: () => void;
 }) {
+  const { schools, activeSchool } = useStudentSchool();
   return (
     <>
       <nav aria-label="Dashboard" className="flex-1 overflow-y-auto px-4 pb-6">
+        {user.role === "student" && activeSchool && (
+          <div className="mb-5">
+            {schools.length === 1 ? (
+              <p className="rounded-lg border border-sidebar-border px-3 py-2 text-sm font-semibold wrap-anywhere">
+                {activeSchool.name}
+              </p>
+            ) : (
+              <select
+                aria-label="Active school"
+                className="h-10 w-full min-w-0 rounded-lg border border-sidebar-border bg-sidebar px-3 text-sm font-semibold text-sidebar-foreground"
+                value={activeSchool.id}
+                onChange={(event) => onSchoolChange(event.target.value)}
+              >
+                {schools.map((school) => (
+                  <option key={school.id} value={school.id}>{school.name}</option>
+                ))}
+              </select>
+            )}
+          </div>
+        )}
         <p className="mb-2 px-3 text-xs font-bold text-muted-foreground">Workspace</p>
         <ul className="space-y-1">
-          {views.map(({ id, label, icon: Icon }) => (
+          {views.filter(({ id }) => id !== "schools" || user.role !== "student").map(({ id, label, icon: Icon }) => (
             <li key={id}>
               <Link
                 to="/dashboard"
@@ -278,15 +316,17 @@ function WorkspaceSidebar({
                 <DoorOpen className="size-[18px]" aria-hidden="true" /> Join a classroom
               </button>
             </li>
-            <li>
-              <button
-                type="button"
-                className={navItem + " cursor-pointer"}
-                onClick={() => onAction("meeting")}
-              >
-                <Video className="size-[18px]" aria-hidden="true" /> Start a meeting
-              </button>
-            </li>
+            {canTeach && (
+              <li>
+                <button
+                  type="button"
+                  className={navItem + " cursor-pointer"}
+                  onClick={() => onAction("meeting")}
+                >
+                  <Video className="size-[18px]" aria-hidden="true" /> Start a meeting
+                </button>
+              </li>
+            )}
             <li>
               <Link
                 to="/join"

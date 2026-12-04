@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/ui/password-input";
 import { AuthenticatorCode } from "@/components/app/AuthenticatorCode";
 import { Logo } from "@/components/app/AppShell";
-import { loadSession, readSignInEmail, signIn, useSession, verifySignIn } from "@/lib/session";
+import { loadSession, readSignInEmail, signIn, useSession, verifyPasskeySignIn, verifySignIn } from "@/lib/session";
 import { publicEntryHeaders, redirectSignedIn } from "@/lib/public-entry";
 
 export const Route = createFileRoute("/login")({
@@ -69,6 +69,7 @@ export function AuthShell({
 
 function Login() {
   const { sso } = Route.useSearch();
+  const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [needsClassroom, setNeedsClassroom] = useState(false);
   const [challenge, setChallenge] = useState<SignInChallenge | null>(null);
@@ -78,6 +79,7 @@ function Login() {
   const methods = challenge?.methods ?? (challenge ? (["authenticator", "recovery"] as const) : []);
   const labels = {
     authenticator: "Authenticator",
+    passkey: "Passkey",
     whatsapp: "WhatsApp",
     recovery: "Recovery code",
   };
@@ -135,12 +137,17 @@ function Login() {
     setError(null);
     try {
       if (challenge) {
-        await verifySignIn(challenge.challenge, String(form.get("code") ?? "").trim(), method);
+        if (method === "passkey") {
+          await verifyPasskeySignIn(challenge.challenge);
+        } else {
+          await verifySignIn(challenge.challenge, String(form.get("code") ?? "").trim(), method);
+        }
       } else {
         const result = await signIn(
           email.trim(),
           String(form.get("password") ?? ""),
           String(form.get("classroom_code") ?? "").trim(),
+          name.trim(),
         );
         if ("challenge" in result) {
           setChallenge(result);
@@ -198,6 +205,11 @@ function Login() {
                 ))}
               </div>
             )}
+            {method === "passkey" && (
+              <p className="text-sm text-muted-foreground">
+                Confirm with your device’s passkey, screen lock, or security key.
+              </p>
+            )}
             {method === "whatsapp" && (
               <div className="space-y-2">
                 <p className="text-sm text-muted-foreground" role="status">
@@ -218,7 +230,7 @@ function Login() {
                 </Button>
               </div>
             )}
-            {(method !== "whatsapp" || whatsAppSent) && (
+            {method !== "passkey" && (method !== "whatsapp" || whatsAppSent) && (
               <AuthenticatorCode
                 id="sign-in-code"
                 recovery={method === "recovery"}
@@ -234,6 +246,21 @@ function Login() {
           </>
         ) : (
           <>
+            <div className="space-y-2">
+              <Label htmlFor="login-name">Name</Label>
+              <Input
+                id="login-name"
+                name="name"
+                autoComplete="name"
+                maxLength={120}
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                aria-describedby="login-name-hint"
+              />
+              <p id="login-name-hint" className="text-xs text-muted-foreground">
+                Required for accounts with a passkey.
+              </p>
+            </div>
             <div className="space-y-2">
               <Label htmlFor="email">Email</Label>
               <Input
@@ -291,7 +318,7 @@ function Login() {
                 ? "Verifying…"
                 : "Signing in…"
               : challenge
-                ? "Verify and sign in"
+                ? method === "passkey" ? "Verify with passkey" : "Verify and sign in"
                 : "Sign in"}
           </Button>
         )}

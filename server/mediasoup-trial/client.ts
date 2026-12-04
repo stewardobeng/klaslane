@@ -809,9 +809,21 @@ get('end-class').addEventListener('click', () => void attempt(async () => {
 }));
 
 async function refreshArchives() {
+  const list = get('archive-list');
+  if (classId) {
+    const row = document.createElement('li');
+    const link = document.createElement('a');
+    link.href = '/classes/' + encodeURIComponent(classId);
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.textContent = 'Open class recording history';
+    row.append(link);
+    list.replaceChildren(row);
+    get('archive-empty').hidden = true;
+    return;
+  }
   try {
     const archives: { id: string; startedAt: string; bytes: number }[] = await request('archive/list');
-    const list = get('archive-list');
     list.replaceChildren(...archives.map(item => {
       const row = document.createElement('li');
       const button = document.createElement('button');

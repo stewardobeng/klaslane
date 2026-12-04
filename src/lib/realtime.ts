@@ -1,18 +1,11 @@
+import type { ChatMessage } from "@/lib/api";
+
 /** Realtime room socket: chat, whiteboard strokes, hands, reactions, moderation. */
 export type RealtimeEvent =
   | { type: "hello"; participant_id: string; role: string; can_draw: boolean; status: string }
   | { type: "presence"; event: string; roster?: RosterEntry[] }
   | { type: "state"; roster: RosterEntry[]; hands: HandEntry[] }
-  | {
-      type: "chat";
-      message: {
-        id: string;
-        display_name: string;
-        text: string;
-        created_at: string;
-        user_id: string | null;
-      };
-    }
+  | { type: "chat"; message: ChatMessage }
   | { type: "chat_deleted"; message_id: string }
   | { type: "wb_stroke"; page_index: number; stroke: unknown; by: string }
   | { type: "wb_clear"; page_index: number }

@@ -91,6 +91,7 @@ async def room_socket(websocket: WebSocket, class_id: uuid.UUID, pt: str | None 
                         "type": "chat",
                         "message": {
                             "id": str(row.id),
+                            "participant_id": peer.participant_id,
                             "display_name": row.display_name,
                             "text": row.text,
                             "created_at": row.created_at.isoformat(),

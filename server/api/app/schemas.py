@@ -23,6 +23,7 @@ class RegisterIn(BaseModel):
 
 
 class LoginIn(BaseModel):
+    name: str | None = Field(default=None, max_length=120)
     email: EmailStr
     password: str = Field(min_length=1, max_length=200)
     classroom_code: str | None = Field(default=None, max_length=24)
@@ -46,6 +47,7 @@ class UserOut(ORMModel):
     avatar_url: str | None
     two_factor_enabled: bool
     authenticator_enabled: bool = False
+    passkey_enabled: bool = False
     whatsapp_phone_hint: str | None = None
 
     @field_validator("role", mode="before")
@@ -73,7 +75,7 @@ class UpdateProfileIn(BaseModel):
 class LoginChallengeOut(BaseModel):
     two_factor_required: Literal[True] = True
     challenge: str
-    methods: list[Literal["authenticator", "whatsapp", "recovery"]]
+    methods: list[Literal["authenticator", "whatsapp", "passkey", "recovery"]]
     whatsapp_phone_hint: str | None = None
 
 
@@ -84,6 +86,14 @@ class LoginChallengeIn(BaseModel):
 class LoginCodeIn(LoginChallengeIn):
     code: SecretStr = Field(min_length=6, max_length=48)
     method: Literal["authenticator", "whatsapp", "recovery"] | None = None
+
+
+class PasskeyResponseIn(BaseModel):
+    credential: dict[str, Any]
+
+
+class LoginPasskeyIn(LoginChallengeIn, PasskeyResponseIn):
+    pass
 
 
 class CurrentPasswordIn(BaseModel):
@@ -165,6 +175,7 @@ class ClassOut(ORMModel):
     host_id: uuid.UUID
     host_name: str | None = None
     classroom_id: uuid.UUID | None = None
+    school_id: uuid.UUID | None = None
     is_meeting: bool = False
     allow_guests: bool = False
     start_at: datetime
@@ -246,6 +257,7 @@ class LiveKitTokenOut(BaseModel):
 # ---------- chat ----------
 class ChatMessageOut(ORMModel):
     id: uuid.UUID
+    participant_id: uuid.UUID | None
     display_name: str
     text: str
     created_at: datetime

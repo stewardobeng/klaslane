@@ -2,7 +2,7 @@
 
 ## Record a locally hosted class in LiveKit Cloud
 
-A recording-only profile runs LiveKit Web Egress. The room stays on its assigned meeting server. The cloud browser joins the room as a hidden subscriber and runs Klaslane's recording layout at 1920 × 1080, 30 fps. It uploads video segments to private object storage as it captures them. The separate publishing worker packages the segments into one MP4 without re-encoding them.
+A recording-only profile runs LiveKit Web Egress. The room stays on its assigned meeting server. The cloud browser joins the room as a hidden subscriber and runs Klaslane's recording layout at 1920 × 1080, 30 fps. It uploads video segments to private object storage as it captures them. The publishing worker packages the segments into one MP4. The compression worker then checks whether it can publish a substantially smaller copy.
 
 1. In [LiveKit Cloud](https://cloud.livekit.io/), open a project and copy its project URL, API key, and API secret. Verify the project's Egress concurrency and monthly transcode allowance. One project can record more than one class if its plan permits it. [LiveKit quotas](https://docs.livekit.io/deploy/admin/quotas-and-limits/)
 2. Set up a private S3-compatible bucket. The recording credentials need to write, read, list, and delete objects under `chalkline/recordings/`. Keep the bucket private. For a service such as R2, provide its HTTPS S3 API endpoint and the provider's bucket region. [LiveKit storage configuration](https://docs.livekit.io/transport/media/ingress-egress/egress/outputs/#cloud-storage-configurations)
@@ -24,7 +24,19 @@ docker run -d --name klaslane-recording-publisher --restart unless-stopped --no-
   python -m app.recording_publication
 ```
 
-The API must have run its schema upgrade before the worker starts. The application server's publisher processes existing recording types, and the separate worker processes recordings from recording-only profiles. If the separate worker is offline, completed cloud captures stay in private storage and show **Processing** until the worker resumes. A failed publish retains the captured files. Cloud segmented Egress supports jobs up to LiveKit's published limit. [Egress duration limits](https://docs.livekit.io/deploy/admin/quotas-and-limits/#egress-time-limits)
+The API must have run its schema upgrade before the worker starts. The application server publishes local and cloud recordings by default. Set `RECORDING_PUBLICATION_LOCAL_ONLY=true` on the API to assign cloud publication to the separate worker. Supply the same `RECORDING_COMPRESSION_ENABLED` value to both publishers. If the separate worker is offline, completed cloud captures stay in private storage and show **Processing** until the worker resumes. A failed publish retains the captured files. Cloud segmented Egress supports jobs up to LiveKit's published limit. [Egress duration limits](https://docs.livekit.io/deploy/admin/quotas-and-limits/#egress-time-limits)
+
+### Optimize finished MP4s
+
+A recording shows **Processing** until the capture has been assembled. The original can then be played or downloaded while the worker optimizes it. Compose runs the worker by default. The worker encodes at a fixed quality setting and accepts a validated file when it saves at least 10%. Savings depend on the source. It checks duration, resolution, frame rate, audio metadata and frame-by-frame visual similarity. The original audio is copied. If the candidate misses the size or quality threshold, the original remains available as the only copy. Storage or scratch-space failures leave the recording in **Processing** while the worker retries.
+
+The worker switches playback and downloads to the verified replacement, then removes the original. Failed original removal is retried. Existing recordings are eligible only if already queued. For versioned buckets, configure the bucket lifecycle to expire noncurrent versions if the operator wants deleted objects physically reclaimed.
+
+The Compose worker starts with a 0.6-CPU limit. On the Klaslane server, `klaslane-recording-compressor-cpu.timer` checks for live sessions every five seconds and applies the limit to the running worker. It allows all host CPUs when no session is live and restores the 0.6-CPU limit during a session or when the database cannot confirm the host is idle. Set `RECORDING_COMPRESSION_IDLE_ONLY=true` on the worker to defer CPU work while classes are live. To compress only cloud recordings on a dedicated host, run `python -m app.recording_compression` from the matching API image with `RECORDING_COMPRESSION_CLOUD_ONLY=true` and the same PostgreSQL, JWT and scratch-disk settings. Local recordings require access to the API's recording volume.
+
+## Preview or download a finished recording
+
+Open the session history and use the built-in player to preview or seek. **Download** saves the same final MP4. For cloud recordings, Klaslane authorizes both requests and sends the browser to a signed URL for the private object. Preview links allow seeks within a four-hour window and download links are issued for five minutes. Reload the session to obtain a fresh preview URL.
 
 ## Create and manage a school
 

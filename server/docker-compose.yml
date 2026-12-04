@@ -58,7 +58,7 @@ services:
 
   slide-converter:
     build: ./slide-converter
-    image: gradroom-slide-converter:1.0.0
+    image: klaslane-slide-converter:1.0.0
     restart: unless-stopped
     networks: [slide-conversion]
     read_only: true
@@ -73,7 +73,7 @@ services:
 
   api:
     build: ./api
-    image: gradroom-api:1.0.0
+    image: klaslane-api:1.0.0
     networks: [default, slide-conversion]
     restart: unless-stopped
     environment:
@@ -85,6 +85,8 @@ services:
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
       EGRESS_OUT_DIR: /out
       RECORDINGS_DIR: /recordings/videos
+      RECORDING_PUBLICATION_LOCAL_ONLY: ${RECORDING_PUBLICATION_LOCAL_ONLY:-false}
+      RECORDING_COMPRESSION_ENABLED: ${RECORDING_COMPRESSION_ENABLED:-true}
       UPLOADS_DIR: /uploads
       SLIDE_CONVERTER_URL: http://slide-converter:8080
       MEDIASOUP_ARCHIVE_SECRET_FILE: /run/chalkline/mediasoup-archive-key
@@ -106,6 +108,25 @@ services:
       db: { condition: service_healthy }
       livekit: { condition: service_started }
     mem_limit: 768m
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+
+  recording-compressor:
+    image: klaslane-api:1.0.0
+    restart: unless-stopped
+    command: ["python", "-m", "app.recording_compression"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://gradroom:${POSTGRES_PASSWORD}@db:5432/gradroom
+      JWT_SECRET: ${JWT_SECRET}
+      RECORDINGS_DIR: /recordings/videos
+      RECORDING_COMPRESSION_IDLE_ONLY: ${RECORDING_COMPRESSION_IDLE_ONLY:-false}
+    volumes:
+      - ./data/recordings:/recordings
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      disable: true
+    cpus: "0.60"
+    mem_limit: 1g
     logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
 
 

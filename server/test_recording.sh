@@ -2,7 +2,7 @@
 # Provisions a class, publishes a real video track with the LiveKit CLI, records it,
 # verifies the produced MP4 with ffprobe, then removes the class.
 set -uo pipefail
-cd /opt/gradroom-stack
+cd /opt/klaslane-stack
 set -a; . ./.env; set +a
 
 python3 - <<'PY' > /tmp/rec_class.txt
@@ -10,7 +10,7 @@ import json, urllib.request
 from datetime import datetime, timedelta, timezone
 B = "http://127.0.0.1:8000/api/v1"
 env = {}
-for line in open("/opt/gradroom-stack/.env"):
+for line in open("/opt/klaslane-stack/.env"):
     line = line.strip()
     if line and "=" in line and not line.startswith("#"):
         k, v = line.split("=", 1); env[k] = v
@@ -70,10 +70,10 @@ for _ in range(20):
 PY
 
 kill $LK_PID 2>/dev/null
-FILE=$(ls -t /opt/gradroom-stack/data/recordings/videos/*.mp4 2>/dev/null | head -1)
+FILE=$(ls -t /opt/klaslane-stack/data/recordings/videos/*.mp4 2>/dev/null | head -1)
 echo "== artifact"; ls -lh "$FILE"
-docker exec gradroom-stack-api-1 ffprobe -v error -show_entries stream=codec_name,width,height \
+docker exec klaslane-stack-api-1 ffprobe -v error -show_entries stream=codec_name,width,height \
   -show_entries format=duration,size -of default=noprint_wrappers=1 "/recordings/videos/$(basename "$FILE")" 2>&1 | head -8
 
 echo "== cleanup"
-sudo -n docker exec gradroom-stack-db-1 psql -U gradroom -d gradroom -c "DELETE FROM classes WHERE id = '$CLASS_ID';" 2>&1 | tail -1
+sudo -n docker exec klaslane-stack-db-1 psql -U gradroom -d gradroom -c "DELETE FROM classes WHERE id = '$CLASS_ID';" 2>&1 | tail -1

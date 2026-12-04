@@ -19,14 +19,14 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
 from ..config import settings
-from ..deps import CurrentUser, DbSession, OptionalUser, audit
+from ..deps import CurrentUser, DbSession, OptionalUser, audit, school_access
 from ..models import LoginChallenge, School, SchoolMember, User, UserRole, utcnow
 from ..schemas import LoginChallengeOut
 from ..security import SlidingWindowLimiter, client_ip, constant_time_eq, hash_refresh
 from ..student_enrollment import enrollment_blocked
 from ..two_factor import decrypt_secret, encrypt_secret
-from .auth import _create_login_challenge, _start_session
-from .schools import school_access, school_out
+from .auth import _create_login_challenge, _login_challenge_out, _start_session
+from .schools import school_out
 
 router = APIRouter(tags=["school single sign-on"])
 SSO_PATH = "/api/v1/auth/sso"
@@ -221,9 +221,4 @@ def factor(request: Request, response: Response, db: DbSession):
     if not user or not user.is_active or not user.two_factor_enabled:
         raise HTTPException(410, "Start school sign-in again")
     response.headers["Cache-Control"] = "no-store"
-    methods = [name for name, enabled in (
-        ("authenticator", user.authenticator_enabled),
-        ("whatsapp", user.whatsapp_phone),
-        ("recovery", user.recovery_hashes),
-    ) if enabled]
-    return LoginChallengeOut(challenge=raw, methods=methods, whatsapp_phone_hint=user.whatsapp_phone_hint)
+    return _login_challenge_out(user, raw)

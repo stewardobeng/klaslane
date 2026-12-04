@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from ..classroom_link_preview import FETCH_ERRORS, IMAGE_TYPES, fetch_preview, image_type, link_preview
 from ..config import settings
-from ..deps import CurrentUser, DbSession, classroom_needs_school, classroom_status, get_classroom
+from ..deps import CurrentUser, DbSession, classroom_needs_school, classroom_status, get_classroom, school_access
 from ..models import Classroom, ClassroomMembership, ClassroomResource, Class, ClassStatus, School, SchoolMember, User, UserRole, utcnow
 from ..student_enrollment import request_enrollment
 from ..schemas import ClassOut, ORMModel
@@ -132,8 +132,8 @@ def summarize(
 
 
 @router.get("", response_model=list[ClassroomOut])
-def list_classrooms(user: CurrentUser, db: DbSession):
-    rows = db.execute(
+def list_classrooms(user: CurrentUser, db: DbSession, school_id: uuid.UUID | None = None):
+    query = (
         select(Classroom, User.name, ClassroomMembership.status, _live_session_exists(Classroom.id))
         .join(User, User.id == Classroom.host_id)
         .outerjoin(
@@ -142,10 +142,13 @@ def list_classrooms(user: CurrentUser, db: DbSession):
         )
         .where((Classroom.host_id == user.id) | ClassroomMembership.user_id.is_not(None))
         .order_by(Classroom.created_at.desc())
-    ).all()
+    )
+    if school_id is not None:
+        school_access(db, user, school_id)
+        query = query.where(Classroom.school_id == school_id)
     return [
         summarize(room, teacher, membership or "host", has_live_session=is_live)
-        for room, teacher, membership, is_live in rows
+        for room, teacher, membership, is_live in db.execute(query)
     ]
 
 

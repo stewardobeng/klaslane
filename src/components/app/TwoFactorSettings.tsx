@@ -25,6 +25,8 @@ type Step =
   | { kind: "whatsapp" }
   | { kind: "whatsapp-code"; phone: string }
   | { kind: "disable-whatsapp" }
+  | { kind: "passkey" }
+  | { kind: "disable-passkey" }
   | { kind: "replace" }
   | { kind: "codes"; codes: string[] };
 
@@ -60,6 +62,16 @@ const copy = {
     description: "Confirm your password and a verification code to remove WhatsApp sign-in.",
     action: "Remove WhatsApp",
   },
+  passkey: {
+    title: "Set up a passkey",
+    description: "Confirm your password, then save a passkey with your device or security key.",
+    action: "Create passkey",
+  },
+  "disable-passkey": {
+    title: "Remove passkey",
+    description: "Confirm your password and an authenticator or recovery code to remove your passkey.",
+    action: "Remove passkey",
+  },
   replace: {
     title: "Generate new recovery codes",
     description: "Confirm your password and a code. The new codes will replace any unused codes.",
@@ -76,11 +88,13 @@ const copy = {
 export function TwoFactorSettings({
   authenticator,
   whatsapp,
+  passkey,
 }: {
   authenticator: boolean;
   whatsapp: string | null;
+  passkey: boolean;
 }) {
-  const enabled = authenticator || Boolean(whatsapp);
+  const enabled = authenticator || Boolean(whatsapp) || passkey;
   const managementCodeLabel = authenticator ? "Authenticator or recovery code" : "Recovery code";
   const [step, setStep] = useState<Step | null>(null);
   const [busy, setBusy] = useState(false);
@@ -111,22 +125,31 @@ export function TwoFactorSettings({
           ...(code ? { code } : {}),
         });
         open({ kind: "whatsapp-code", phone });
-      } else if (step.kind === "disable" || step.kind === "disable-whatsapp") {
+      } else if (step.kind === "disable" || step.kind === "disable-whatsapp" || step.kind === "disable-passkey") {
         const user = await (step.kind === "disable"
           ? api.disableAuthenticator(password, code)
-          : api.disableWhatsApp(password, code));
+          : step.kind === "disable-whatsapp"
+            ? api.disableWhatsApp(password, code)
+            : api.disablePasskey(password, code));
         updateSignedInProfile(user);
         open(null);
         toast.success(
-          step.kind === "disable" ? "Authenticator removed" : "WhatsApp verification removed",
+          step.kind === "disable" ? "Authenticator removed" : step.kind === "disable-whatsapp" ? "WhatsApp verification removed" : "Passkey removed",
         );
       } else {
-        const result =
-          step.kind === "scan"
+        let result;
+        if (step.kind === "passkey") {
+          const { startRegistration } = await import("@simplewebauthn/browser");
+          const optionsJSON = await api.setupPasskey(password, code || undefined);
+          const credential = await startRegistration({ optionsJSON });
+          result = await api.enablePasskey(credential);
+        } else {
+          result = step.kind === "scan"
             ? await api.enableAuthenticator(code)
             : step.kind === "whatsapp-code"
               ? await api.enableWhatsApp(step.phone, code)
               : await api.replaceRecoveryCodes(password, code);
+        }
         updateSignedInProfile(result.user);
         if (result.recovery_codes.length) open({ kind: "codes", codes: result.recovery_codes });
         else {
@@ -158,6 +181,7 @@ export function TwoFactorSettings({
               type="button"
               variant="ghost"
               size="sm"
+              className="ml-auto w-44"
               onClick={() => open({ kind: "disable" })}
             >
               Remove authenticator
@@ -167,6 +191,7 @@ export function TwoFactorSettings({
               type="button"
               variant="outline"
               size="sm"
+              className="ml-auto w-44"
               onClick={() => open({ kind: "identify" })}
             >
               Set up authenticator
@@ -182,6 +207,7 @@ export function TwoFactorSettings({
               type="button"
               variant="ghost"
               size="sm"
+              className="ml-auto w-44"
               onClick={() => open({ kind: "disable-whatsapp" })}
             >
               Remove WhatsApp
@@ -191,11 +217,24 @@ export function TwoFactorSettings({
               type="button"
               variant="outline"
               size="sm"
+              className="ml-auto w-44"
               onClick={() => open({ kind: "whatsapp" })}
             >
               Set up WhatsApp
             </Button>
           )}
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+          <span>Passkey</span>
+          <Button
+            type="button"
+            variant={passkey ? "ghost" : "outline"}
+            size="sm"
+            className="ml-auto w-44"
+            onClick={() => open({ kind: passkey ? "disable-passkey" : "passkey" })}
+          >
+            {passkey ? "Remove passkey" : "Set up passkey"}
+          </Button>
         </div>
         {enabled && (
           <Button
@@ -274,7 +313,7 @@ export function TwoFactorSettings({
                     label={step.kind === "whatsapp-code" ? "WhatsApp code" : "Authenticator code"}
                   />
                 ) : (
-                  (step.kind === "identify" || step.kind === "whatsapp" ? enabled : true) && (
+                  (step.kind === "identify" || step.kind === "whatsapp" || step.kind === "passkey" ? enabled : true) && (
                     <AuthenticatorCode id="factor-code" label={managementCodeLabel} />
                   )
                 )}
@@ -300,7 +339,7 @@ export function TwoFactorSettings({
                   <Button
                     type="submit"
                     variant={
-                      step.kind === "disable" || step.kind === "disable-whatsapp"
+                      step.kind === "disable" || step.kind === "disable-whatsapp" || step.kind === "disable-passkey"
                         ? "destructive"
                         : "default"
                     }

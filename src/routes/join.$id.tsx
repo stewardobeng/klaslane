@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Logo } from "@/components/app/AppShell";
-import { api, formatWhen, type Klass } from "@/lib/api";
+import { api, ApiError, formatWhen, type Klass } from "@/lib/api";
 import { rememberCallPreferences, useCallDisplayName } from "@/lib/call-preferences";
 import { loadRoomSession, loadSession, roomPreferenceOwner, useSession } from "@/lib/session";
 import { openLobbyInTab, openSessionTab } from "@/lib/session-tab";
@@ -45,15 +45,31 @@ function InviteJoin() {
   }, []);
 
   useEffect(() => {
-    api
-      .klass(id, invite)
-      .then((k) => {
-        setKlass(k);
-        if (k.status === "ended")
-          setError("This class has already ended, ask your host for a new link.");
-      })
-      .catch(() => setError("This class link is not valid. Ask your host for a fresh invitation."));
-  }, [id, invite]);
+    if (loading) return;
+    let active = true;
+    setKlass(null);
+    setError(null);
+    void api.klass(id, invite).then((k) => {
+      if (!active) return;
+      setKlass(k);
+      if (k.status === "ended") {
+        setError("This class has already ended, ask your host for a new link.");
+      }
+    }).catch((err: unknown) => {
+      if (!active) return;
+      const status = err instanceof ApiError ? err.status : undefined;
+      if (status === 401) {
+        setError(invite ? "Sign in to open this session, or ask your host for a fresh invitation." : "Sign in to open this session.");
+      } else if (err instanceof ApiError && status === 403) {
+        setError(err.message);
+      } else {
+        setError(status === 404
+          ? "This class link is not valid. Ask your host for a fresh invitation."
+          : "Could not check this class link. Try again shortly.");
+      }
+    });
+    return () => { active = false; };
+  }, [id, invite, loading, user?.id]);
 
   async function join(e: React.FormEvent) {
     e.preventDefault();
@@ -138,19 +154,18 @@ function InviteJoin() {
               <MailWarning className="mt-0.5 size-4 shrink-0" /> {error}
             </p>
           )}
-          <Button type="submit" className="h-11 w-full" disabled={busy || loading}>
+          <Button type="submit" className="h-11 w-full" disabled={busy || loading || !klass || klass.status === "ended"}>
             {busy ? "Joining…" : user ? "Join class" : "Join as guest"}
           </Button>
           {!user && (
             <p className="text-center text-xs text-muted-foreground">
-              No account needed.{" "}
+              {klass && invite ? "You can join with this invitation, or " : ""}
               <a
                 href="/login"
                 className="font-semibold text-foreground underline underline-offset-4"
               >
                 Sign in
-              </a>{" "}
-              if your host gave you one.
+              </a>
               <LogIn className="ml-1 inline size-3" />
             </p>
           )}

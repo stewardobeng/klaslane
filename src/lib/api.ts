@@ -1,4 +1,11 @@
-/** Typed API client for the Gradroom backend. Cookie session plus CSRF header. */
+import type {
+  AuthenticationResponseJSON,
+  PublicKeyCredentialCreationOptionsJSON,
+  PublicKeyCredentialRequestOptionsJSON,
+  RegistrationResponseJSON,
+} from "@simplewebauthn/browser";
+
+/** Typed API client for the Klaslane backend. Cookie session plus CSRF header. */
 
 export const API_BASE = "/api/v1";
 
@@ -44,10 +51,12 @@ export type User = {
   avatar_url: string | null;
   two_factor_enabled: boolean;
   authenticator_enabled?: boolean;
+  passkey_enabled?: boolean;
   whatsapp_phone_hint?: string | null;
 };
 
-export type VerificationMethod = "authenticator" | "whatsapp" | "recovery";
+export type CodeVerificationMethod = "authenticator" | "whatsapp" | "recovery";
+export type VerificationMethod = CodeVerificationMethod | "passkey";
 export type SignInChallenge = {
   two_factor_required: true;
   challenge: string;
@@ -66,6 +75,7 @@ export type Klass = {
   host_id: string;
   host_name: string | null;
   classroom_id: string | null;
+  school_id?: string | null;
   is_meeting: boolean;
   allow_guests: boolean;
   start_at: string;
@@ -80,16 +90,6 @@ export type Klass = {
   created_at: string;
   participant_count: number;
   is_host: boolean;
-};
-
-export type MeetingPermission = {
-  id: string;
-  student: string;
-  classroom: string | null;
-  duration_min: number;
-  state: "pending" | "approved" | "used" | "expired" | "revoked" | "declined";
-  can_review: boolean;
-  expires_at: string | null;
 };
 
 export type AttendanceRules = {
@@ -157,6 +157,7 @@ export type Classroom = {
   subject: string;
   description: string;
   teacher: string;
+  school_id?: string | null;
   membership: "host" | "pending" | "approved" | "declined";
   enrollment_code: string | null;
   has_live_session: boolean;
@@ -241,6 +242,7 @@ export type JoinResult = {
 
 export type ChatMessage = {
   id: string;
+  participant_id?: string | null;
   display_name: string;
   text: string;
   created_at: string;
@@ -288,6 +290,10 @@ export type Recording = {
   ended_at: string | null;
   error: string | null;
 };
+
+export function hasRecordingMedia(recording: Recording): recording is Recording & { file_name: string } {
+  return Boolean(recording.file_name && (recording.status === "processing" || recording.status === "completed"));
+}
 
 export type AdminRecording = Recording & { class_id: string; class_title: string };
 
@@ -418,7 +424,14 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     if (!(error instanceof ApiError) || error.status !== 401 || !canRenew || !csrfToken()) {
       throw error;
     }
-    await renewSession();
+    try {
+      await renewSession();
+    } catch (refreshError) {
+      if (refreshError instanceof ApiError && refreshError.status === 403) {
+        throw new ApiError(401, "Sign in again to continue.");
+      }
+      throw refreshError;
+    }
     return sendRequest<T>(path, options);
   }
 }
@@ -444,7 +457,7 @@ export const api = {
     classroom_code?: string;
     instructor_code?: string;
   }) => request<{ user: User }>("/auth/register", { method: "POST", body: JSON.stringify(body) }),
-  login: (body: { email: string; password: string; classroom_code?: string }) =>
+  login: (body: { email: string; password: string; name?: string; classroom_code?: string }) =>
     request<SignInResult>("/auth/login", { method: "POST", body: JSON.stringify(body) }),
   forgotPassword: (email: string) =>
     request<void>("/auth/forgot-password", { method: "POST", body: JSON.stringify({ email }) }),
@@ -463,10 +476,20 @@ export const api = {
   saveSmtp: (body: Omit<SmtpConfiguration, "has_password"> & { password?: string }) =>
     request<SmtpConfiguration>("/admin/smtp", { method: "PUT", body: JSON.stringify(body) }),
   testSmtp: () => request<void>("/admin/smtp/test", { method: "POST" }),
-  verifyLogin: (challenge: string, code: string, method?: VerificationMethod) =>
+  verifyLogin: (challenge: string, code: string, method?: CodeVerificationMethod) =>
     request<{ user: User }>("/auth/login/verify", {
       method: "POST",
       body: JSON.stringify({ challenge, code, method }),
+    }),
+  loginPasskeyOptions: (challenge: string) =>
+    request<PublicKeyCredentialRequestOptionsJSON>("/auth/login/passkey/options", {
+      method: "POST",
+      body: JSON.stringify({ challenge }),
+    }),
+  verifyLoginPasskey: (challenge: string, credential: AuthenticationResponseJSON) =>
+    request<{ user: User }>("/auth/login/passkey/verify", {
+      method: "POST",
+      body: JSON.stringify({ challenge, credential }),
     }),
   sendLoginWhatsApp: (challenge: string) =>
     request<{ expires_in: number }>("/auth/login/whatsapp/send", {
@@ -515,6 +538,21 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ current_password, code }),
     }),
+  setupPasskey: (current_password: string, code?: string) =>
+    request<PublicKeyCredentialCreationOptionsJSON>("/auth/me/two-factor/passkey/options", {
+      method: "POST",
+      body: JSON.stringify({ current_password, code }),
+    }),
+  enablePasskey: (credential: RegistrationResponseJSON) =>
+    request<RecoveryCodes>("/auth/me/two-factor/passkey/enable", {
+      method: "POST",
+      body: JSON.stringify({ credential }),
+    }),
+  disablePasskey: (current_password: string, code: string) =>
+    request<User>("/auth/me/two-factor/passkey/disable", {
+      method: "POST",
+      body: JSON.stringify({ current_password, code }),
+    }),
   replaceRecoveryCodes: (current_password: string, code: string) =>
     request<RecoveryCodes>("/auth/me/two-factor/recovery-codes", {
       method: "POST",
@@ -547,11 +585,14 @@ export const api = {
         body: JSON.stringify({ score, feedback }),
       },
     ),
-  assignmentNotices: () =>
-    request<{ unread: number; items: AssignmentNotice[] }>("/assignment-notifications"),
+  assignmentNotices: (schoolId?: string) =>
+    request<{ unread: number; items: AssignmentNotice[] }>(
+      schoolId ? `/assignment-notifications?school_id=${encodeURIComponent(schoolId)}` : "/assignment-notifications",
+    ),
   readAssignmentNotice: (id: string) =>
     request<void>(`/assignment-notifications/${id}/read`, { method: "POST" }),
-  classrooms: () => request<Classroom[]>("/classrooms"),
+  classrooms: (schoolId?: string) =>
+    request<Classroom[]>(schoolId ? `/classrooms?school_id=${encodeURIComponent(schoolId)}` : "/classrooms"),
   classroom: (id: string) => request<ClassroomDetail>(`/classrooms/${id}`),
   createClassroom: (body: { title: string; subject: string; description: string; school_id?: string }) =>
     request<Classroom>("/classrooms", { method: "POST", body: JSON.stringify(body) }),
@@ -576,14 +617,6 @@ export const api = {
     request<ClassroomLinkPreview>(`/classrooms/${room}/resources/${resource}/link-preview`),
   resourceFilePreview: (room: string, resource: string) =>
     request<ClassroomFilePreview>(`/classrooms/${room}/resources/${resource}/file-preview`),
-  meetingPermissions: () => request<MeetingPermission[]>("/meeting-requests"),
-  requestMeeting: (duration_min: number, classroom_id: string | null) =>
-    request<MeetingPermission>("/meeting-requests", {
-      method: "POST",
-      body: JSON.stringify({ duration_min, classroom_id }),
-    }),
-  reviewMeeting: (id: string, action: "approve" | "decline" | "revoke") =>
-    request<MeetingPermission>(`/meeting-requests/${id}/${action}`, { method: "POST" }),
   restartSession: (id: string) => request<Klass>(`/classes/${id}/restart`, { method: "POST" }),
   classroomAttendance: (id: string) =>
     request<(Attendance & { id: string; title: string; start_at: string })[]>(
@@ -603,8 +636,8 @@ export const api = {
     request<Klass>("/classes/meetings", { method: "POST", body: JSON.stringify({ title }) }),
 
   // session details
-  classes: (scope: "mine" | "upcoming" | "past" | "joined" | "all" = "mine") =>
-    request<Klass[]>(`/classes?scope=${scope}`),
+  classes: (scope: "mine" | "upcoming" | "past" | "joined" | "all" = "mine", schoolId?: string) =>
+    request<Klass[]>(`/classes?scope=${scope}${schoolId ? `&school_id=${encodeURIComponent(schoolId)}` : ""}`),
   klass: (id: string, invite?: string, participantToken?: string) =>
     request<Klass>(`/classes/${id}${invite ? `?invite=${encodeURIComponent(invite)}` : ""}`, {
       ...(participantToken ? { headers: { "X-Participant-Token": participantToken } } : {}),

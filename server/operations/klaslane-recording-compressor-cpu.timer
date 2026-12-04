@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Klaslane live sessions for recording compressor scheduling
+
+[Timer]
+OnBootSec=5s
+OnUnitInactiveSec=5s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

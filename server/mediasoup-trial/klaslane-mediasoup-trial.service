@@ -1,0 +1,37 @@
+[Unit]
+Description=Klaslane private mediasoup evaluation room
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/klaslane-stack/mediasoup-trial
+Environment=TRIAL_KEY_FILE=/opt/klaslane-stack/mediasoup-trial/.trial-key
+Environment=TRIAL_HTTP_PORT=17990
+Environment=TRIAL_ICE_PORT=3478
+Environment=TRIAL_ANNOUNCED_ADDRESS=150.136.55.240
+Environment=TRIAL_TURN_URLS=turns:gradroom.steprotech.com:5349?transport=tcp
+Environment=TRIAL_TURN_SECRET_FILE=/opt/klaslane-stack/mediasoup-trial/.turn-key
+Environment=TRIAL_CONVERTER_URL=http://172.19.0.2:8080
+Environment=TRIAL_RECORDING_ROOT=/opt/klaslane-stack/data/recordings/mediasoup
+Environment=TRIAL_RECORDING_VIDEO_DIR=/opt/klaslane-stack/data/recordings/videos
+Environment=TRIAL_ARCHIVE_REGISTRATION_URL=http://127.0.0.1:8000/api/v1/internal/mediasoup/archive
+Environment=TRIAL_ARCHIVE_SECRET_FILE=/opt/klaslane-stack/mediasoup-trial/.archive-key
+Environment=TRIAL_CHROMIUM_EXECUTABLE=/opt/klaslane-stack/mediasoup-trial/runtime/chromium_headless_shell-1255/chrome-headless-shell-linux-arm64/chrome-headless-shell
+Environment=TRIAL_CHROMIUM_LIBRARIES=/opt/klaslane-stack/mediasoup-trial/runtime/chromium-libs
+ExecStart=/usr/bin/node server.mjs
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=25
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/klaslane-stack/data/recordings/mediasoup /opt/klaslane-stack/data/recordings/videos
+ProtectHome=true
+CPUQuota=150%
+MemoryMax=1536M
+
+[Install]
+WantedBy=multi-user.target

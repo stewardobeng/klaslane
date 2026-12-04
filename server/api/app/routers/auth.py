@@ -7,14 +7,16 @@ from datetime import timedelta
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
+from webauthn.helpers import options_to_json_dict
+from webauthn.helpers.exceptions import WebAuthnException
 
-from .. import whatsapp_factor
+from .. import passkeys, whatsapp_factor
 from ..config import settings
 from ..deps import CurrentUser, DbSession, OptionalUser, audit
-from ..models import InstructorAuthorization, LoginChallenge, PasswordReset, RefreshToken, SchoolMember, SmtpSettings, User, UserRole, WhatsAppCode, utcnow
+from ..models import InstructorAuthorization, LoginChallenge, PasskeySetup, PasswordReset, RefreshToken, SchoolMember, SmtpSettings, User, UserRole, WhatsAppCode, utcnow
 from ..email_delivery import enqueue
 from ..student_enrollment import ENROLLMENT_REQUIRED, enrollment_blocked, enrollment_classroom, request_enrollment
-from ..schemas import ForgotPasswordIn, ResetPasswordIn, AuthOut, LoginChallengeIn, LoginChallengeOut, LoginCodeIn, LoginIn, RegisterIn, UserOut, WhatsappSentOut
+from ..schemas import ForgotPasswordIn, ResetPasswordIn, AuthOut, LoginChallengeIn, LoginChallengeOut, LoginCodeIn, LoginIn, LoginPasskeyIn, RegisterIn, UserOut, WhatsappSentOut
 from ..security import (
     SlidingWindowLimiter,
     client_ip,
@@ -79,7 +81,13 @@ def _create_login_challenge(db: DbSession, user: User) -> LoginChallengeOut:
         user_id=user.id, token_hash=hash_refresh(challenge), expires_at=now + timedelta(minutes=5),
     ))
     db.commit()
+    return _login_challenge_out(user, challenge)
+
+
+def _login_challenge_out(user: User, challenge: str) -> LoginChallengeOut:
     methods = []
+    if user.passkey_enabled:
+        methods.append("passkey")
     if user.authenticator_enabled:
         methods.append("authenticator")
     if user.whatsapp_phone:
@@ -142,6 +150,8 @@ def login(payload: LoginIn, request: Request, response: Response, db: DbSession)
         raise HTTPException(status_code=401, detail="Incorrect email or password")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account disabled")
+    if user.passkey_enabled and " ".join((payload.name or "").split()).casefold() != " ".join(user.name.split()).casefold():
+        raise HTTPException(400, "Enter the name shown on your Klaslane profile to sign in with your passkey.")
     if enrollment_blocked(db, user):
         if payload.classroom_code:
             classroom = enrollment_classroom(db, payload.classroom_code)
@@ -197,18 +207,53 @@ def verify_login(payload: LoginCodeIn, request: Request, response: Response, db:
     else:
         valid = consume_factor(user, code, payload.method)
     if not valid:
-        challenge.attempts += 1
-        remaining = challenge.attempts < 5
-        if not remaining:
-            db.delete(challenge)
-        db.commit()
-        if not remaining:
-            raise HTTPException(status_code=429, detail="Too many incorrect codes. Enter your password again.")
-        raise HTTPException(status_code=401, detail="That code is incorrect or was already used. Try a fresh code.")
+        _reject_login_factor(db, challenge, "That code is incorrect or was already used. Try a fresh code.")
+    return _complete_login_factor(db, response, user, challenge)
 
+
+def _reject_login_factor(db: DbSession, challenge: LoginChallenge, message: str) -> None:
+    challenge.attempts += 1
+    exhausted = challenge.attempts >= 5
+    if exhausted:
+        db.delete(challenge)
+    db.commit()
+    if exhausted:
+        raise HTTPException(429, "Too many verification attempts. Enter your password again.")
+    raise HTTPException(401, message)
+
+
+def _complete_login_factor(db: DbSession, response: Response, user: User, challenge: LoginChallenge) -> AuthOut:
     db.delete(challenge)
     audit(db, "user.login", actor_id=user.id, email=user.email, role=user.role.value)
     return _start_session(db, response, user)
+
+
+@router.post("/login/passkey/options")
+def login_passkey_options(payload: LoginChallengeIn, request: Request, db: DbSession):
+    factor_limiter.check(f"passkey-options:{client_ip(request)}", limit=30)
+    user, challenge = _login_factor_context(db, payload.challenge.get_secret_value())
+    if not user.passkey_enabled:
+        raise HTTPException(409, "Passkey verification is unavailable for this account.")
+    options = passkeys.authentication_options(user)
+    challenge.passkey_challenge = options.challenge
+    db.commit()
+    return options_to_json_dict(options)
+
+
+@router.post("/login/passkey/verify", response_model=AuthOut)
+def login_passkey_verify(payload: LoginPasskeyIn, request: Request, response: Response, db: DbSession) -> AuthOut:
+    factor_limiter.check(f"ip:{client_ip(request)}", limit=30)
+    user, challenge = _login_factor_context(db, payload.challenge.get_secret_value())
+    factor_limiter.check(f"user:{user.id}")
+    expected = challenge.passkey_challenge
+    if not user.passkey_enabled or expected is None:
+        raise HTTPException(409, "Start passkey verification again.")
+    challenge.passkey_challenge = None
+    try:
+        user.passkey_sign_count = passkeys.verify_authentication(user, payload.credential, expected)
+    except (WebAuthnException, ValueError, TypeError, KeyError):
+        _reject_login_factor(db, challenge, "The passkey could not be verified. Try again or choose another method.")
+    return _complete_login_factor(db, response, user, challenge)
 
 
 def _refresh_session(db: DbSession, raw: str, *, lock: bool = False) -> tuple[RefreshToken, User]:
@@ -268,7 +313,7 @@ def forgot_password(payload: ForgotPasswordIn, request: Request, db: DbSession):
         else:
             db.add(PasswordReset(user_id=user.id, token_hash=hash_refresh(raw), expires_at=expires))
         url = f"{settings.public_origin.rstrip('/')}/reset-password#token={raw}"
-        enqueue(db, f"reset:{hash_refresh(raw)}", user.email, "Reset your Chalkline password",
+        enqueue(db, f"reset:{hash_refresh(raw)}", user.email, "Reset your Klaslane password",
                 f"Reset your password using this link. It expires in 30 minutes.\n\n{url}\n\nIf you did not request a reset, you can ignore this email.",
                 expires)
         db.commit()
@@ -289,6 +334,9 @@ def reset_password(payload: ResetPasswordIn, request: Request, response: Respons
     db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True))
     db.execute(delete(LoginChallenge).where(LoginChallenge.user_id == user.id))
     db.execute(delete(WhatsAppCode).where(WhatsAppCode.user_id == user.id))
+    db.execute(delete(PasskeySetup).where(PasskeySetup.user_id == user.id))
+    user.totp_pending = None
+    user.totp_pending_until = None
     audit(db, "user.password_reset", actor_id=user.id)
     db.commit()
     _clear_auth_cookies(response)

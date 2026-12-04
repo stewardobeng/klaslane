@@ -1,0 +1,6 @@
+[Unit]
+Description=Refresh Klaslane TURN TLS certificate
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/klaslane-sync-turn-tls

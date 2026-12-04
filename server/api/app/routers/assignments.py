@@ -14,8 +14,8 @@ from pydantic import BaseModel, Field, HttpUrl, TypeAdapter, ValidationError
 from sqlalchemy import func, select, update
 
 from ..config import settings
-from ..deps import CurrentUser, DbSession, audit, classroom_status, get_classroom
-from ..models import Assignment, AssignmentFile, AssignmentNotice, AssignmentSubmission, ClassroomMembership, User, UserRole, utcnow
+from ..deps import CurrentUser, DbSession, audit, classroom_status, get_classroom, school_access
+from ..models import Assignment, AssignmentFile, AssignmentNotice, AssignmentSubmission, Classroom, ClassroomMembership, User, UserRole, utcnow
 
 router = APIRouter(tags=["assignments"])
 WEB_URL = TypeAdapter(HttpUrl)
@@ -256,8 +256,11 @@ def visible_notices(user):
 
 
 @router.get("/assignment-notifications")
-def list_notices(user: CurrentUser, db: DbSession):
+def list_notices(user: CurrentUser, db: DbSession, school_id: uuid.UUID | None = None):
     query = visible_notices(user)
+    if school_id is not None:
+        school_access(db, user, school_id)
+        query = query.join(Classroom, Classroom.id == Assignment.classroom_id).where(Classroom.school_id == school_id)
     unread = db.scalar(select(func.count()).select_from(query.where(AssignmentNotice.read_at.is_(None)).subquery()))
     rows = db.execute(query.order_by(AssignmentNotice.created_at.desc()).limit(50))
     return {"unread": unread, "items": [

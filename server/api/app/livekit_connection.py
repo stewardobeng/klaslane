@@ -86,14 +86,18 @@ def _recording_storage_client(storage: dict):
     )
 
 
-def recording_download_url(storage: dict, key: str, filename: str) -> str:
+def recording_file_url(storage: dict, key: str, filename: str, *, inline: bool = False) -> str:
+    disposition = "inline" if inline else "attachment"
     return _recording_storage_client(storage).generate_presigned_url(
         "get_object",
         Params={
             "Bucket": storage["bucket"], "Key": key,
-            "ResponseContentDisposition": f'attachment; filename="{filename}"',
+            "ResponseContentDisposition": f'{disposition}; filename="{filename}"',
+            "ResponseContentType": "video/mp4",
+            "ResponseCacheControl": "private, no-store",
         },
-        ExpiresIn=300,
+        # A player may seek or resume later using the resolved object URL.
+        ExpiresIn=4 * 3600 if inline else 300,
     )
 
 

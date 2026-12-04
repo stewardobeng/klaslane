@@ -6,11 +6,11 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { api, formatWhen } from "@/lib/api";
 import { useState } from "react";
 
-export function AssignmentNotifications({ userId }: { userId: string }) {
-  const queryKey = ["assignment-notifications", userId];
+export function AssignmentNotifications({ userId, schoolId }: { userId: string; schoolId: string | undefined }) {
+  const queryKey = ["assignment-notifications", userId, schoolId];
   const cache = useQueryClient();
   const [open, setOpen] = useState(false);
-  const notices = useQuery({ queryKey, queryFn: api.assignmentNotices, refetchInterval: 15_000 });
+  const notices = useQuery({ queryKey, queryFn: () => api.assignmentNotices(schoolId), refetchInterval: 15_000 });
   const unread = notices.data?.unread ?? 0;
   return (
     <Popover open={open} onOpenChange={setOpen}>

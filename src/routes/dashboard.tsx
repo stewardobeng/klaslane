@@ -1,5 +1,4 @@
-import { MeetingPermissions, useMeetingPermissions } from "@/components/app/MeetingPermissions";
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, Navigate, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, BookOpen, DoorOpen, Plus, Ticket, Trash2, Video } from "lucide-react";
 import { useState, type FormEvent } from "react";
@@ -24,6 +23,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { api, formatWhen, type Classroom, type Klass } from "@/lib/api";
 import { useSession } from "@/lib/session";
+import { useStudentSchool } from "@/lib/student-school";
 import { SchoolWorkspaces } from "@/components/app/SchoolWorkspaces";
 import { openLobbyInTab, openSessionTab } from "@/lib/session-tab";
 
@@ -72,22 +72,30 @@ function Workspace() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [deleting, setDeleting] = useState<string | null>(null);
+  const isStudent = user?.role === "student";
+  const studentSchool = useStudentSchool();
+  const schoolId = studentSchool.activeSchool?.id;
+  const showWorkspace = Boolean(user && (!isStudent || schoolId));
   const classrooms = useQuery({
-    queryKey: ["classrooms", user?.id],
-    queryFn: api.classrooms,
+    queryKey: ["classrooms", user?.id, schoolId],
+    queryFn: () => api.classrooms(schoolId),
+    enabled: showWorkspace,
     refetchInterval: 10000,
   });
   const sessions = useQuery({
-    queryKey: ["workspace-sessions", user?.id],
-    queryFn: () => api.classes("mine"),
+    queryKey: ["workspace-sessions", user?.id, schoolId],
+    queryFn: () => api.classes("mine", schoolId),
+    enabled: showWorkspace,
   });
-  const schools = useQuery({ queryKey: ["schools", user?.id], queryFn: api.schools });
-  const permissions = useMeetingPermissions();
-  const canStartMeeting = user?.role !== "student" || permissions.data?.some((row) => row.state === "approved");
+  const schools = useQuery({
+    queryKey: ["schools", user?.id],
+    queryFn: api.schools,
+    enabled: Boolean(user && !isStudent),
+  });
   const canTeach = user?.role === "instructor" || user?.role === "admin";
   const schoolRequired = user?.role === "instructor";
   const selected = selectedAction ?? requestedAction;
-  const action = (selected === "classroom" && !canTeach) || (selected === "meeting" && !canStartMeeting) ? null : selected;
+  const action = !canTeach && (selected === "classroom" || selected === "meeting") ? null : selected;
   const orderedClassrooms = [...(classrooms.data ?? [])].sort(
     (a, b) => Number(b.has_live_session) - Number(a.has_live_session),
   );
@@ -169,7 +177,6 @@ function Workspace() {
         tab = openSessionTab();
         const meeting = await api.createMeeting(field("title"));
         void cache.invalidateQueries({ queryKey: ["workspace-sessions"] });
-        void cache.invalidateQueries({ queryKey: ["meeting-permissions"] });
         openLobbyInTab(tab, meeting.id);
       }
       closeAction();
@@ -181,6 +188,7 @@ function Workspace() {
     }
   }
 
+  if (view === "schools" && isStudent) return <Navigate to="/dashboard" search={{}} replace />;
   if (view === "schools" && user) return (
     <AppShell active="schools"><SchoolWorkspaces user={user} options={schools} /></AppShell>
   );
@@ -220,7 +228,7 @@ function Workspace() {
               </Link>
             </Button>
           )}
-          {view !== "classrooms" && canStartMeeting && (
+          {view !== "classrooms" && canTeach && (
             <Button
               type="button"
               variant={view === "overview" && canTeach ? "outline" : "default"}
@@ -236,7 +244,6 @@ function Workspace() {
           )}
         </div>
       </header>
-      {view !== "classrooms" && <MeetingPermissions classrooms={classrooms.data ?? []} />}
 
       <div className="space-y-9 md:space-y-10">
         {view !== "meetings" && (
@@ -260,9 +267,14 @@ function Workspace() {
                 </Link>
               )}
             </div>
-            {classrooms.isPending && (
+            {(studentSchool.loading || (showWorkspace && classrooms.isPending)) && (
               <p role="status" className="text-sm text-muted-foreground">
                 Loading classrooms…
+              </p>
+            )}
+            {isStudent && !studentSchool.loading && !schoolId && (
+              <p className="text-sm text-muted-foreground" role={studentSchool.error ? "alert" : undefined}>
+                {studentSchool.error ? "Could not load your schools." : "You haven’t been added to a school yet."}
               </p>
             )}
             {classrooms.error && (
@@ -305,7 +317,7 @@ function Workspace() {
                 </Link>
               )}
             </div>
-            {sessions.isPending && (
+            {showWorkspace && sessions.isPending && (
               <p role="status" className="text-sm text-muted-foreground">
                 Loading meetings…
               </p>
@@ -315,12 +327,14 @@ function Workspace() {
                 {sessions.error.message}
               </p>
             )}
-            {sessions.data && meetings.length === 0 && (
+            {(sessions.data || isStudent) && meetings.length === 0 && (
               <div className="rounded-xl border bg-card p-5 sm:p-6">
                 <Video className="mb-3 size-5 text-primary" aria-hidden="true" />
                 <h3 className="font-semibold">No meetings yet</h3>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  Start a meeting and share its code with the people you want to invite.
+                  {canTeach
+                    ? "Start a meeting and share its code with the people you want to invite."
+                    : "Join an existing meeting with its invite link or code."}
                 </p>
               </div>
             )}

@@ -14,13 +14,17 @@ class Settings(BaseSettings):
     refresh_token_days: int = 365
 
     livekit_url: str = "http://livekit:7880"
-    livekit_public_url: str = "wss://gradroom.steprotech.com"
+    livekit_public_url: str = "wss://klaslane.steprotech.com"
     livekit_api_key: str = ""
     livekit_api_secret: str = ""
 
     egress_out_dir: str = "/out"
     recording_template_url: str = "http://api:8000/internal/recording/"
     recordings_dir: str = "/recordings"
+    recording_publication_local_only: bool = False
+    recording_compression_enabled: bool = True
+    recording_compression_idle_only: bool = False
+    recording_compression_cloud_only: bool = False
     uploads_dir: str = "/uploads"
     slide_converter_url: str = ""
     mediasoup_archive_secret_file: str = ""
@@ -30,7 +34,7 @@ class Settings(BaseSettings):
     upload_max_mb: int = 25
     recording_max_minutes: int = 120
 
-    public_origin: str = "https://gradroom.steprotech.com"
+    public_origin: str = "https://klaslane.steprotech.com"
     cookie_secure: bool = True
     admin_email: str = "admin@gradroom.local"
     admin_password: str = ""

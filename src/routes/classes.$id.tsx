@@ -1,12 +1,13 @@
 import { PrivateNotes } from "@/components/app/PrivateNotes";
 import { useSession } from "@/lib/session";
+import { useStudentSchoolForContent } from "@/lib/student-school";
 import { openLobbyInTab, openSessionTab } from "@/lib/session-tab";
 import { RecordingTranscription } from "@/components/app/RecordingTranscription";
 import { LessonRecap } from "@/components/app/LessonRecap";
 import { MobileActions } from "@/components/app/MobileActions";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   CalendarClock,
@@ -25,7 +26,9 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   api,
+  ApiError,
   formatBytes,
+  hasRecordingMedia,
   formatWhen,
   type Klass,
   type Participant,
@@ -34,13 +37,16 @@ import {
 
 export const Route = createFileRoute("/classes/$id")({
   head: () => ({ meta: [{ title: "Class — Klaslane" }] }),
-  component: () => (
-    <RequireUser>
-      <AppShell active={null}>
-        <ClassDetail />
-      </AppShell>
-    </RequireUser>
-  ),
+  component: () => {
+    const { id } = Route.useParams();
+    return (
+      <RequireUser>
+        <AppShell active={null}>
+          <ClassDetail key={id} />
+        </AppShell>
+      </RequireUser>
+    );
+  },
 });
 
 function ClassDetail() {
@@ -61,30 +67,48 @@ function ClassDetail() {
     }
   }
   const [klass, setKlass] = useState<Klass | null>(null);
+  useStudentSchoolForContent(klass?.school_id);
   const [people, setPeople] = useState<Participant[]>([]);
   const [recordings, setRecordings] = useState<Recording[]>([]);
   const [deletingRecording, setDeletingRecording] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; denied: boolean; signedOut: boolean } | null>(null);
+  const loadRevision = useRef(0);
 
   const load = useCallback(async () => {
+    const revision = ++loadRevision.current;
     try {
       const [k, p, r] = await Promise.all([
         api.klass(id),
         api.participants(id),
         api.recordings(id),
       ]);
+      if (revision !== loadRevision.current) return;
       setKlass(k);
       setPeople(p);
       setRecordings(r);
+      setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load the class");
+      if (revision !== loadRevision.current) return;
+      const status = err instanceof ApiError ? err.status : undefined;
+      setError({
+        denied: status === 403 || status === 404,
+        signedOut: status === 401,
+        message: status === 401
+          ? "Sign in again to open this session."
+          : status === 403 || status === 404
+            ? (err as ApiError).message
+            : "Could not load this session. Try again shortly.",
+      });
     }
   }, [id]);
 
   useEffect(() => {
     void load();
     const t = window.setInterval(load, 15000);
-    return () => window.clearInterval(t);
+    return () => {
+      window.clearInterval(t);
+      loadRevision.current++;
+    };
   }, [load]);
 
   async function deleteRecording(recording: Recording) {
@@ -143,14 +167,19 @@ function ClassDetail() {
     }
   }
 
-  if (error)
+  if (error && (error.denied || error.signedOut || !klass))
     return (
-      <p
+      <div
         role="alert"
         className="rounded-lg bg-destructive px-4 py-3 text-sm font-medium text-destructive-foreground"
       >
-        {error}
-      </p>
+        <p>{error.message}</p>
+        {error.signedOut ? (
+          <Link to="/login" className="mt-2 inline-block underline">Sign in</Link>
+        ) : !error.denied && (
+          <button type="button" className="mt-2 underline" onClick={() => void load()}>Try again</button>
+        )}
+      </div>
     );
   if (!klass) return <Skeleton className="h-64 rounded-2xl" />;
 
@@ -284,14 +313,14 @@ function ClassDetail() {
                 className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm"
               >
                 <div>
-                  <StatusPill status={r.status} />
+                  <StatusPill status={r.status} { ...(r.status === "processing" && hasRecordingMedia(r) ? { label: "Optimizing" } : {}) } />
                   <p className="text-xs text-muted-foreground">
                     {formatWhen(r.started_at)} · {formatBytes(r.size_bytes)}
                     {r.duration_sec ? ` · ${Math.round(r.duration_sec / 60)} min` : ""}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center justify-end gap-2">
-                  {r.status === "completed" && (
+                  {hasRecordingMedia(r) && (
                     <a
                       className="text-xs font-semibold underline underline-offset-4"
                       href={`/api/v1/recordings/${r.id}/file`}
@@ -314,8 +343,13 @@ function ClassDetail() {
                     </Button>
                   )}
                 </div>
-                {r.status === "completed" && (
-                  <RecordingTranscription recordingId={r.id} canStart={klass.is_host} playback={recap} />
+                {hasRecordingMedia(r) && (
+                  <RecordingTranscription
+                    recordingId={r.id}
+                    fileName={r.file_name}
+                    canStart={klass.is_host && r.status === "completed"}
+                    preloadPlayback={recap}
+                  />
                 )}
               </li>
             ))}

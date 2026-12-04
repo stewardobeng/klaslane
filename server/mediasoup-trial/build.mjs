@@ -3,7 +3,7 @@ import { copyFile, mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createRequire } from 'node:module';
 
-const frontend = resolve(process.env.CHALKLINE_FRONTEND ?? '/opt/gradroom');
+const frontend = resolve(process.env.KLASLANE_FRONTEND ?? '/opt/klaslane');
 const requireFrontend = createRequire(frontend + '/package.json');
 await mkdir('public', { recursive: true });
 await copyFile(
@@ -17,7 +17,7 @@ await build({
   minify: true,
   format: 'esm',
   plugins: [{
-    name: 'chalkline-assets',
+    name: 'klaslane-assets',
     setup(builder) {
       builder.onResolve({ filter: /pdf\.worker\.min\.mjs\?url$/ }, () => ({
         path: './pdf.worker.min.mjs', namespace: 'worker-url',

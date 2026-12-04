@@ -6,7 +6,7 @@ import urllib.request
 
 BASE = "http://127.0.0.1:8000/api/v1"
 env = {}
-for line in open("/opt/gradroom-stack/.env"):
+for line in open("/opt/klaslane-stack/.env"):
     line = line.strip()
     if line and "=" in line and not line.startswith("#"):
         k, v = line.split("=", 1)

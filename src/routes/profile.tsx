@@ -51,6 +51,7 @@ function ProfilePage() {
             key={user.id}
             authenticator={user.authenticator_enabled ?? user.two_factor_enabled}
             whatsapp={user.whatsapp_phone_hint ?? null}
+            passkey={user.passkey_enabled ?? false}
           />
         </div>
       </div>

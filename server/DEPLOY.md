@@ -1,7 +1,7 @@
-# Gradroom deployment (Chalkline)
+# Klaslane deployment
 
-Live at **https://gradroom.steprotech.com** on OCI instance 150.136.55.240 (ericattah06 tenancy, ARM64 Ampere A1).
-Frontend on `127.0.0.1:3100` (systemd `gradroom`), backend stack in `/opt/gradroom-stack` (Docker Compose), Caddy terminates TLS and routes.
+Live at **https://klaslane.steprotech.com** on OCI instance 150.136.55.240 (ericattah06 tenancy, ARM64 Ampere A1).
+Frontend on `127.0.0.1:3100` (systemd `klaslane`), backend stack in `/opt/klaslane-stack` (Docker Compose), Caddy terminates TLS and routes.
 
 ## Topology
 
@@ -19,26 +19,26 @@ containers: db (postgres:16), redis, livekit, egress, api
 
 | Unit                         | What                            | Notes                                                       |
 | ---------------------------- | ------------------------------- | ----------------------------------------------------------- |
-| `gradroom.service`           | Frontend SSR                    | `/opt/gradroom`, `node .output/server/index.mjs`, port 3100 |
+| `klaslane.service`           | Frontend SSR                    | `/opt/klaslane`, `node .output/server/index.mjs`, port 3100 |
 | `caddy.service`              | TLS + reverse proxy             | `/etc/caddy/Caddyfile`, Let's Encrypt auto-renew            |
-| `gradroom-stack-*` (compose) | db, redis, livekit, egress, api | `/opt/gradroom-stack/docker-compose.yml`                    |
+| `klaslane-stack-*` (compose) | db, redis, livekit, egress, api | `/opt/klaslane-stack/docker-compose.yml`                    |
 
 ## Common operations
 
 ```bash
 # stack status / logs
-cd /opt/gradroom-stack && docker compose ps
-docker logs -f gradroom-stack-api-1
-docker logs -f gradroom-stack-egress-1
+cd /opt/klaslane-stack && docker compose ps
+docker logs -f klaslane-stack-api-1
+docker logs -f klaslane-stack-egress-1
 
 # restart API after a code change (rebuild required)
-cd /opt/gradroom-stack && docker compose build api && docker compose up -d --no-deps api
+cd /opt/klaslane-stack && docker compose build api && docker compose up -d --no-deps api
 
 # frontend rebuild
-cd /opt/gradroom && NITRO_PRESET=node-server bun run build && sudo systemctl restart gradroom
+cd /opt/klaslane && NITRO_PRESET=node-server bun run build && sudo systemctl restart klaslane
 
 # full stack refresh (also re-renders livekit/egress config from .env)
-cd /opt/gradroom-stack && ./install.sh
+cd /opt/klaslane-stack && ./install.sh
 ```
 
 **Never ship the yaml templates over the rendered files**: `install.sh` renders `livekit/livekit.yaml` and
@@ -46,32 +46,32 @@ cd /opt/gradroom-stack && ./install.sh
 
 ## Configuration
 
-Secrets live only in `/opt/gradroom-stack/.env` (mode 0600, not in git):
+Secrets live only in `/opt/klaslane-stack/.env` (mode 0600, not in git):
 
 - `POSTGRES_PASSWORD`, `JWT_SECRET`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`
 - `ADMIN_EMAIL`, `ADMIN_PASSWORD` (seeded once at first boot)
-- `PUBLIC_ORIGIN=https://gradroom.steprotech.com`, `LIVEKIT_PUBLIC_URL=wss://gradroom.steprotech.com`
+- `PUBLIC_ORIGIN=https://klaslane.steprotech.com`, `LIVEKIT_PUBLIC_URL=wss://klaslane.steprotech.com`
 - `COOKIE_SECURE=true`, `SEED_DEMO=true` (demo accounts below)
 
 Retrieve the admin password on the server:
 
 ```bash
-sudo grep '^ADMIN_PASSWORD=' /opt/gradroom-stack/.env
+sudo grep '^ADMIN_PASSWORD=' /opt/klaslane-stack/.env
 ```
 
 ## Data and backups
 
 | Path                                         | Contents                                      |
 | -------------------------------------------- | --------------------------------------------- |
-| `/opt/gradroom-stack/data/postgres`          | Postgres data directory                       |
-| `/opt/gradroom-stack/data/recordings/videos` | MP4 recordings (uid 1001, egress writes here) |
-| `/opt/gradroom-stack/data/uploads`           | Shared documents (PDF/images)                 |
+| `/opt/klaslane-stack/data/postgres`          | Postgres data directory                       |
+| `/opt/klaslane-stack/data/recordings/videos` | MP4 recordings (uid 1001, egress writes here) |
+| `/opt/klaslane-stack/data/uploads`           | Shared documents (PDF/images)                 |
 
 ```bash
 # database dump
-docker exec gradroom-stack-db-1 pg_dump -U gradroom gradroom | gzip > ~/gradroom-$(date +%F).sql.gz
+docker exec klaslane-stack-db-1 pg_dump -U gradroom gradroom | gzip > ~/klaslane-$(date +%F).sql.gz
 # recordings
-tar czf ~/gradroom-recordings-$(date +%F).tar.gz -C /opt/gradroom-stack/data recordings
+tar czf ~/klaslane-recordings-$(date +%F).tar.gz -C /opt/klaslane-stack/data recordings
 ```
 
 ## Recording
@@ -108,6 +108,6 @@ connect media. Enable LiveKit's built-in TURN (`turn.enabled` plus 5349/tcp) if 
 
 ## Rollback
 
-- Frontend: `cd /opt/gradroom && git log --oneline` then rebuild from a previous commit; service restart only affects the UI.
-- Backend: `cd /opt/gradroom-stack && docker compose down` stops the stack; the DB volume persists.
+- Frontend: `cd /opt/klaslane && git log --oneline` then rebuild from a previous commit; service restart only affects the UI.
+- Backend: `cd /opt/klaslane-stack && docker compose down` stops the stack; the DB volume persists.
 - The whole stack is additive: nothing else runs on this host.

@@ -14,7 +14,7 @@ from pydantic import BaseModel, EmailStr, Field, TypeAdapter, ValidationError
 from sqlalchemy import and_, literal, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
-from ..deps import AdminUser, CurrentUser, DbSession, audit
+from ..deps import AdminUser, CurrentUser, DbSession, audit, school_access
 from ..models import AuditEvent, Class, Classroom, ClassroomMembership, ClassStatus, InstructorAuthorization, School, SchoolMember, User, UserRole, utcnow
 from ..security import hash_refresh
 
@@ -50,16 +50,6 @@ class AttachClassroomIn(BaseModel):
 
 class InstructorEmail(BaseModel):
     email: EmailStr
-
-
-def school_access(db: DbSession, user: User, school_id: uuid.UUID, *, manage: bool = False):
-    school = db.get(School, school_id)
-    if user.role == UserRole.admin and school:
-        return school, True
-    member = db.get(SchoolMember, (school_id, user.id)) if school else None
-    if not school or not member or (manage and member.role != "admin"):
-        raise HTTPException(404, "School workspace not found")
-    return school, member.role == "admin"
 
 
 def school_out(school: School, manages: bool):
