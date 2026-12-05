@@ -1,10 +1,9 @@
 import { AssignmentNotifications } from "@/components/app/AssignmentNotifications";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   BookOpen,
-  School,
   DoorOpen,
   LayoutDashboard,
   LogOut,
@@ -27,9 +26,9 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet";
-import { accountRoleLabel, api, type User } from "@/lib/api";
+import { accountRoleLabel, type User } from "@/lib/api";
 import { loadSession, signOut, useSession } from "@/lib/session";
-import { useStudentSchool } from "@/lib/student-school";
+import { useSchoolWorkspace } from "@/lib/school-workspace";
 
 export type DashboardAction = "classroom" | "enroll" | "meeting";
 export type WorkspaceView = "overview" | "classrooms" | "meetings" | "schools";
@@ -90,16 +89,9 @@ export function AppShell({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [menuOpen, setMenuOpen] = useState(false);
-  const studentSchool = useStudentSchool();
-  const isStudent = user?.role === "student";
-  const schoolId = studentSchool.activeSchool?.id;
-  const showNotifications = Boolean(user && (!isStudent || schoolId));
-  const schools = useQuery({
-    queryKey: ["schools", user?.id],
-    queryFn: api.schools,
-    enabled: user?.role === "instructor",
-    refetchInterval: 30_000,
-  });
+  const schoolWorkspace = useSchoolWorkspace();
+  const schoolId = schoolWorkspace.activeSchool?.id;
+  const showNotifications = Boolean(user && (user.role === "admin" || schoolId));
 
   async function leaveWorkspace() {
     try {
@@ -116,16 +108,16 @@ export function AppShell({
       view={active}
       user={user}
       roleLabel={
-        user.role === "instructor" && schools.isPending
+        user.role === "instructor" && schoolWorkspace.loading
           ? null
-          : accountRoleLabel(user.role, user.role === "instructor" && (schools.data?.some((school) => school.manages) ?? false))
+          : accountRoleLabel(user.role, user.role === "instructor" && Boolean(schoolWorkspace.activeSchool?.manages))
       }
       canTeach={user.role === "instructor" || user.role === "admin"}
       onNavigate={() => setMenuOpen(false)}
       onSchoolChange={(id) => {
-        studentSchool.selectSchool(id);
+        schoolWorkspace.selectSchool(id);
         setMenuOpen(false);
-        if (!onAction) {
+        if (!onAction && active !== "schools") {
           void navigate({
             to: "/dashboard",
             search: active === "classrooms" ? { view: "classrooms" } : {},
@@ -205,7 +197,6 @@ const views = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
   { id: "classrooms", label: "Classrooms", icon: BookOpen },
   { id: "meetings", label: "Meeting rooms", icon: Video },
-  { id: "schools", label: "Schools", icon: School },
 ] as const;
 
 const navItem =
@@ -229,11 +220,11 @@ function WorkspaceSidebar({
   onAction: (action: DashboardAction) => void;
   onSignOut: () => void;
 }) {
-  const { schools, activeSchool } = useStudentSchool();
+  const { schools, activeSchool } = useSchoolWorkspace();
   return (
     <>
       <nav aria-label="Dashboard" className="flex-1 overflow-y-auto px-4 pb-6">
-        {user.role === "student" && activeSchool && (
+        {activeSchool && (
           <div className="mb-5">
             {schools.length === 1 ? (
               <p className="rounded-lg border border-sidebar-border px-3 py-2 text-sm font-semibold wrap-anywhere">
@@ -255,7 +246,7 @@ function WorkspaceSidebar({
         )}
         <p className="mb-2 px-3 text-xs font-bold text-muted-foreground">Workspace</p>
         <ul className="space-y-1">
-          {views.filter(({ id }) => id !== "schools" || user.role !== "student").map(({ id, label, icon: Icon }) => (
+          {views.map(({ id, label, icon: Icon }) => (
             <li key={id}>
               <Link
                 to="/dashboard"

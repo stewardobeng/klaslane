@@ -1,5 +1,6 @@
+import { Button } from "@/components/ui/button";
 import { OnboardingSettings } from "@/components/app/OnboardingSettings";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Activity, BookOpen, ChevronDown, Users } from "lucide-react";
@@ -70,10 +71,13 @@ function Admin() {
 
   return (
     <div className="space-y-8">
-      <div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-3xl leading-tight font-bold tracking-[-0.045em] sm:text-[2.65rem]">
           Platform overview
         </h1>
+        <Button asChild variant="outline">
+          <Link to="/dashboard" search={{ view: "schools" }}>Manage schools</Link>
+        </Button>
       </div>
 
       <div className="grid grid-cols-3 gap-2 sm:gap-4">

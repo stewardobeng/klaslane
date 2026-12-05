@@ -560,6 +560,14 @@ class AttendancePresence(Base):
     left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class AttendanceOverride(Base):
+    __tablename__ = "attendance_overrides"
+
+    class_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("classes.id", ondelete="CASCADE"), primary_key=True)
+    student_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    present: Mapped[bool] = mapped_column(Boolean)
+
+
 class AttendanceSettings(Base):
     __tablename__ = "attendance_settings"
 

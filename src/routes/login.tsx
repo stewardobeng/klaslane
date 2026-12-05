@@ -69,7 +69,6 @@ export function AuthShell({
 
 function Login() {
   const { sso } = Route.useSearch();
-  const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [needsClassroom, setNeedsClassroom] = useState(false);
   const [challenge, setChallenge] = useState<SignInChallenge | null>(null);
@@ -147,7 +146,6 @@ function Login() {
           email.trim(),
           String(form.get("password") ?? ""),
           String(form.get("classroom_code") ?? "").trim(),
-          name.trim(),
         );
         if ("challenge" in result) {
           setChallenge(result);
@@ -186,12 +184,13 @@ function Login() {
         {challenge ? (
           <>
             {methods.length > 1 && (
-              <div role="group" aria-label="Verification method" className="flex flex-wrap gap-2">
-                {methods.map((item) => (
+              <div role="group" aria-label="Verification method" className="grid grid-cols-2 gap-2">
+                {methods.map((item, index) => (
                   <Button
                     key={item}
                     type="button"
                     size="sm"
+                    className={`h-auto min-h-10 w-full min-w-0 whitespace-normal ${methods.length % 2 === 1 && index === methods.length - 1 ? "col-span-2" : ""}`}
                     variant={method === item ? "secondary" : "outline"}
                     aria-pressed={method === item}
                     disabled={busy}
@@ -219,6 +218,7 @@ function Login() {
                 <Button
                   type="button"
                   variant="outline"
+                  className="h-11 w-full"
                   disabled={busy || cooldown}
                   onClick={() => void sendWhatsApp()}
                 >
@@ -246,21 +246,6 @@ function Login() {
           </>
         ) : (
           <>
-            <div className="space-y-2">
-              <Label htmlFor="login-name">Name</Label>
-              <Input
-                id="login-name"
-                name="name"
-                autoComplete="name"
-                maxLength={120}
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                aria-describedby="login-name-hint"
-              />
-              <p id="login-name-hint" className="text-xs text-muted-foreground">
-                Required for accounts with a passkey.
-              </p>
-            </div>
             <div className="space-y-2">
               <Label htmlFor="email">Email</Label>
               <Input
@@ -326,7 +311,7 @@ function Login() {
           <Button
             type="button"
             variant="outline"
-            className="w-full"
+            className="h-11 w-full"
             disabled={busy}
             onClick={() => {
               setChallenge(null);

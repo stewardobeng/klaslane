@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 type CallPreferences = {
   displayName?: string;
   cameraId?: string;
+  cameraBackground?: string;
   microphoneId?: string;
   microphoneMode?: string;
   speakerId?: string;
@@ -12,6 +13,7 @@ type CallPreferences = {
 const fields = [
   "displayName",
   "cameraId",
+  "cameraBackground",
   "microphoneId",
   "microphoneMode",
   "speakerId",

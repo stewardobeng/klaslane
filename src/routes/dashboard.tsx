@@ -23,7 +23,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { api, formatWhen, type Classroom, type Klass } from "@/lib/api";
 import { useSession } from "@/lib/session";
-import { useStudentSchool } from "@/lib/student-school";
+import { useSchoolWorkspace } from "@/lib/school-workspace";
 import { SchoolWorkspaces } from "@/components/app/SchoolWorkspaces";
 import { openLobbyInTab, openSessionTab } from "@/lib/session-tab";
 
@@ -73,9 +73,13 @@ function Workspace() {
   const [error, setError] = useState("");
   const [deleting, setDeleting] = useState<string | null>(null);
   const isStudent = user?.role === "student";
-  const studentSchool = useStudentSchool();
-  const schoolId = studentSchool.activeSchool?.id;
-  const showWorkspace = Boolean(user && (!isStudent || schoolId));
+  const schoolWorkspace = useSchoolWorkspace();
+  const schoolId = schoolWorkspace.activeSchool?.id;
+  const schoolRequired = user?.role === "instructor";
+  const showWorkspace = Boolean(user && (user.role === "admin" || schoolId));
+  const standaloneMeetings = schoolRequired && view === "meetings";
+  const sessionSchoolId = standaloneMeetings ? undefined : schoolId;
+  const showSessions = standaloneMeetings || showWorkspace;
   const classrooms = useQuery({
     queryKey: ["classrooms", user?.id, schoolId],
     queryFn: () => api.classrooms(schoolId),
@@ -83,9 +87,9 @@ function Workspace() {
     refetchInterval: 10000,
   });
   const sessions = useQuery({
-    queryKey: ["workspace-sessions", user?.id, schoolId],
-    queryFn: () => api.classes("mine", schoolId),
-    enabled: showWorkspace,
+    queryKey: ["workspace-sessions", user?.id, sessionSchoolId],
+    queryFn: () => api.classes("mine", sessionSchoolId),
+    enabled: showSessions,
   });
   const schools = useQuery({
     queryKey: ["schools", user?.id],
@@ -93,7 +97,6 @@ function Workspace() {
     enabled: Boolean(user && !isStudent),
   });
   const canTeach = user?.role === "instructor" || user?.role === "admin";
-  const schoolRequired = user?.role === "instructor";
   const selected = selectedAction ?? requestedAction;
   const action = !canTeach && (selected === "classroom" || selected === "meeting") ? null : selected;
   const orderedClassrooms = [...(classrooms.data ?? [])].sort(
@@ -105,6 +108,7 @@ function Workspace() {
   );
   const visibleClassrooms =
     view === "overview" ? orderedClassrooms.slice(0, overviewLimit) : orderedClassrooms;
+  const schoolSessions = sessions.data?.filter((session) => session.classroom_id && !session.is_meeting) ?? [];
   const meetings =
     sessions.data
       ?.filter((session) => session.is_meeting)
@@ -153,11 +157,13 @@ function Workspace() {
     let tab: Window | undefined;
     try {
       if (action === "classroom") {
+        const classroomSchoolId = schoolRequired ? schoolId : field("school");
+        if (schoolRequired && !classroomSchoolId) return;
         const classroom = await api.createClassroom({
           title: field("title"),
           subject: field("subject"),
           description: field("description"),
-          ...(field("school") && { school_id: field("school") }),
+          ...(classroomSchoolId && { school_id: classroomSchoolId }),
         });
         void cache.invalidateQueries({ queryKey: ["classrooms"] });
         await navigate({ to: "/classrooms/$id", params: { id: classroom.id } });
@@ -211,6 +217,11 @@ function Workspace() {
           )}
         </div>
         <div className="flex w-full flex-wrap gap-2.5 *:flex-auto empty:hidden sm:w-auto sm:*:flex-none">
+          {view === "overview" && schoolRequired && schoolId && (
+            <Button asChild variant="outline">
+              <Link to="/dashboard" search={{ view: "schools" }}>School workspace</Link>
+            </Button>
+          )}
           {view === "classrooms" && (
             <Button
               type="button"
@@ -267,14 +278,14 @@ function Workspace() {
                 </Link>
               )}
             </div>
-            {(studentSchool.loading || (showWorkspace && classrooms.isPending)) && (
+            {(schoolWorkspace.loading || (showWorkspace && classrooms.isPending)) && (
               <p role="status" className="text-sm text-muted-foreground">
                 Loading classrooms…
               </p>
             )}
-            {isStudent && !studentSchool.loading && !schoolId && (
-              <p className="text-sm text-muted-foreground" role={studentSchool.error ? "alert" : undefined}>
-                {studentSchool.error ? "Could not load your schools." : "You haven’t been added to a school yet."}
+            {(isStudent || schoolRequired) && !schoolWorkspace.loading && !schoolId && (
+              <p className="text-sm text-muted-foreground" role={schoolWorkspace.error ? "alert" : undefined}>
+                {schoolWorkspace.error ? "Could not load your schools." : "You haven’t been added to a school yet."}
               </p>
             )}
             {classrooms.error && (
@@ -301,7 +312,16 @@ function Workspace() {
           </section>
         )}
 
-        {view !== "classrooms" && (
+        {schoolRequired && view === "overview" && schoolSessions.length > 0 && (
+          <section aria-labelledby="school-sessions-heading">
+            <h2 id="school-sessions-heading" className="mb-4 text-xl font-bold tracking-tight sm:text-2xl">
+              Class sessions
+            </h2>
+            <SessionList sessions={schoolSessions.slice(0, 4)} />
+          </section>
+        )}
+
+        {view !== "classrooms" && !(schoolRequired && view === "overview") && (
           <section aria-labelledby="meetings-heading">
             <div className="mb-4 flex items-center justify-between gap-3">
               <h2 id="meetings-heading" className="text-xl font-bold tracking-tight sm:text-2xl">
@@ -317,7 +337,7 @@ function Workspace() {
                 </Link>
               )}
             </div>
-            {showWorkspace && sessions.isPending && (
+            {showSessions && sessions.isPending && (
               <p role="status" className="text-sm text-muted-foreground">
                 Loading meetings…
               </p>
@@ -385,20 +405,23 @@ function Workspace() {
               )}
               {action === "classroom" && (
                 <>
-                  {(schoolRequired || Boolean(schools.data?.length)) && (
+                  {schoolRequired ? (
+                    <p className="text-sm text-muted-foreground">
+                      {schoolWorkspace.activeSchool
+                        ? `School: ${schoolWorkspace.activeSchool.name}`
+                        : schoolWorkspace.error
+                          ? "Could not load your schools."
+                          : schoolWorkspace.loading
+                            ? "Loading schools…"
+                            : "Ask a school administrator to add your account to their roster."}
+                    </p>
+                  ) : Boolean(schools.data?.length) && (
                     <div className="space-y-2">
                       <Label htmlFor="workspace-school">School</Label>
-                      <select id="workspace-school" name="school" required={schoolRequired} disabled={schools.isPending}
-                        className="h-10 w-full rounded-lg border bg-card px-3 text-sm">
-                        <option value="">{schoolRequired ? "Choose your school" : "No school"}</option>
+                      <select id="workspace-school" name="school" className="h-10 w-full rounded-lg border bg-card px-3 text-sm">
+                        <option value="">No school</option>
                         {schools.data?.map((school) => <option key={school.id} value={school.id}>{school.name}</option>)}
                       </select>
-                      {schoolRequired && schools.isError && (
-                        <p role="alert" className="text-sm text-destructive">Could not load your schools.</p>
-                      )}
-                      {schoolRequired && schools.data?.length === 0 && (
-                        <p className="text-sm text-muted-foreground">Ask a school administrator to add your account to their roster.</p>
-                      )}
                     </div>
                   )}
                   <div className="space-y-2">
@@ -416,7 +439,7 @@ function Workspace() {
                   {error}
                 </p>
               )}
-              <Button type="submit" disabled={busy || (action === "classroom" && schoolRequired && !schools.data?.length)}>
+              <Button type="submit" disabled={busy || (action === "classroom" && schoolRequired && !schoolId)}>
                 {busy ? "Please wait…" : dialogCopy[action].button}
               </Button>
             </form>

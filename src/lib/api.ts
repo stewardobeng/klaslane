@@ -111,6 +111,8 @@ export type Attendance = {
     last_seen: string | null;
     automatic: boolean | null;
     snapshot: boolean | null;
+    override: boolean | null;
+    present: boolean | null;
   }[];
 };
 
@@ -457,7 +459,7 @@ export const api = {
     classroom_code?: string;
     instructor_code?: string;
   }) => request<{ user: User }>("/auth/register", { method: "POST", body: JSON.stringify(body) }),
-  login: (body: { email: string; password: string; name?: string; classroom_code?: string }) =>
+  login: (body: { email: string; password: string; classroom_code?: string }) =>
     request<SignInResult>("/auth/login", { method: "POST", body: JSON.stringify(body) }),
   forgotPassword: (email: string) =>
     request<void>("/auth/forgot-password", { method: "POST", body: JSON.stringify({ email }) }),
@@ -618,10 +620,16 @@ export const api = {
   resourceFilePreview: (room: string, resource: string) =>
     request<ClassroomFilePreview>(`/classrooms/${room}/resources/${resource}/file-preview`),
   restartSession: (id: string) => request<Klass>(`/classes/${id}/restart`, { method: "POST" }),
-  classroomAttendance: (id: string) =>
-    request<(Attendance & { id: string; title: string; start_at: string })[]>(
-      `/classrooms/${id}/attendance`,
-    ),
+  classroomAttendanceGrid: (id: string) =>
+    request<{
+      students: { id: string; name: string; enrolled: boolean }[];
+      sessions: (Attendance & { id: string; title: string; start_at: string })[];
+    }>(`/classrooms/${id}/attendance/grid`),
+  setAttendanceOverride: (classId: string, studentId: string, present: boolean | null) =>
+    request<void>(`/classes/${classId}/attendance/students/${studentId}`, {
+      method: "PUT",
+      body: JSON.stringify({ present }),
+    }),
   sessionAttendance: (id: string) => request<Attendance>(`/classes/${id}/attendance`),
   classroomAttendanceRules: (id: string) =>
     request<AttendanceRules>(`/classrooms/${id}/attendance/rules`),

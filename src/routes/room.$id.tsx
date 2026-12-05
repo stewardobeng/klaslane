@@ -1,8 +1,23 @@
+import {
+  applyCameraBackground,
+  cameraBackground,
+  CameraBackgroundError,
+  enableRoomCamera,
+  withRoomCamera,
+  type CameraBackground,
+} from "@/lib/camera-background";
 import { NotificationBadge } from "@/components/app/NotificationBadge";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { enableRoomMicrophone, microphoneCapture, microphoneMode } from "@/lib/call-audio";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentPropsWithoutRef,
+} from "react";
 import {
   AudioPresets,
   ConnectionQuality,
@@ -321,25 +336,18 @@ function saveDefaultMicrophone(id: string, local: LocalParticipant) {
   toast.message("Your selected microphone is unavailable. Using the system default.");
 }
 
-type CallButtonProps = {
+type CallButtonProps = ComponentPropsWithoutRef<"button"> & {
   label: string;
   icon: typeof Mic;
-  onClick?: () => void;
   tone?: "default" | "active" | "muted" | "danger";
-  disabled?: boolean;
   pressed?: boolean;
   unread?: number;
 };
 
-function CallButton({
-  label,
-  icon: Icon,
-  onClick,
-  tone = "default",
-  disabled,
-  pressed,
-  unread = 0,
-}: CallButtonProps) {
+const CallButton = forwardRef<HTMLButtonElement, CallButtonProps>(function CallButton(
+  { label, icon: Icon, tone = "default", pressed, unread = 0, ...props },
+  ref,
+) {
   const colors = {
     default: "border-input bg-card text-foreground hover:bg-muted",
     active: "border-primary bg-primary text-primary-foreground hover:bg-primary-hover",
@@ -351,8 +359,8 @@ function CallButton({
   return (
     <button
       type="button"
-      onClick={onClick}
-      disabled={disabled}
+      {...props}
+      ref={ref}
       aria-label={unread ? `${label}, ${unread} unread` : label}
       aria-pressed={pressed}
       title={label}
@@ -362,7 +370,7 @@ function CallButton({
       <NotificationBadge count={unread} className="absolute -top-1 -right-1" />
     </button>
   );
-}
+});
 
 type RoomPanel = "chat" | "people" | "tools" | "none";
 
@@ -372,6 +380,8 @@ function RoomPage() {
   const cache = useQueryClient();
 
   const roomRef = useRef<Room | null>(null);
+  const [background, setBackground] = useState<CameraBackground>("none");
+  const backgroundRef = useRef<CameraBackground>("none");
   const socketRef = useRef<RoomSocket | null>(null);
   const chatRef = useRef<HTMLDivElement>(null);
   const followChat = useRef(true);
@@ -656,14 +666,20 @@ function RoomPage() {
       void api.reportCallHealth(id, join.participant_token, event, elapsed).catch(() => undefined);
     };
     const preferences = readCallPreferences(roomPreferenceOwner(join));
+    const preferredBackground = cameraBackground(
+      join.cameraBackground ?? preferences.cameraBackground,
+    );
+    backgroundRef.current = preferredBackground;
+    setBackground(preferredBackground);
     const microphoneId = media?.microphoneId ?? preferences.microphoneId;
+    const cameraId = media?.cameraId ?? preferences.cameraId;
     const room = new Room({
       adaptiveStream: { pauseVideoInBackground: false },
       singlePeerConnection: false,
       dynacast: true,
       videoCaptureDefaults: {
         resolution: cameraResolution,
-        ...(media?.cameraId ? { deviceId: { ideal: media.cameraId } } : {}),
+        ...(cameraId ? { deviceId: { exact: cameraId } } : {}),
       },
       audioCaptureDefaults: {
         // LiveKit reapplies the audio constraints during reacquisition when a device ID is set.
@@ -721,7 +737,13 @@ function RoomPage() {
         const local = room.localParticipant;
         const [camera, microphone] = await Promise.allSettled([
           media?.camera && permitsPublishing(local, Track.Source.Camera)
-            ? local.setCameraEnabled(true)
+            ? withRoomCamera(room, () =>
+                enableRoomCamera(
+                  room,
+                  backgroundRef.current,
+                  () => !disposed && permitsPublishing(local, Track.Source.Camera),
+                ),
+              )
             : undefined,
           media?.microphone && permitsPublishing(local, Track.Source.Microphone)
             ? enableRoomMicrophone(room)
@@ -734,7 +756,13 @@ function RoomPage() {
         } else if (microphone.value) {
           saveDefaultMicrophone(id, local);
         }
-        if (camera.status === "rejected") toast.error("Could not turn on your camera.");
+        if (camera.status === "rejected") {
+          toast.error(
+            camera.reason instanceof CameraBackgroundError
+              ? camera.reason.message
+              : "Could not open your selected camera. Choose a camera in Settings → Video.",
+          );
+        }
         saveMediaState(id, local);
         setStatus("connected");
         setAudioBlocked(!room.canPlaybackAudio);
@@ -807,7 +835,7 @@ function RoomPage() {
         void local.setMicrophoneEnabled(false).catch(() => undefined);
       }
       if (local.isCameraEnabled && !permitsPublishing(local, Track.Source.Camera)) {
-        void local.setCameraEnabled(false).catch(() => undefined);
+        void withRoomCamera(room, () => local.setCameraEnabled(false)).catch(() => undefined);
       }
       refreshTiles();
     });
@@ -1007,6 +1035,29 @@ function RoomPage() {
     }
   }
 
+  async function changeBackground(next: CameraBackground) {
+    const room = roomRef.current;
+    if (!room || !join) return;
+    await withRoomCamera(room, async () => {
+      if (room !== roomRef.current || next === backgroundRef.current) return;
+      const local = room.localParticipant;
+      const track = local.getTrackPublication(Track.Source.Camera)?.videoTrack;
+      if (track && local.isCameraEnabled) await applyCameraBackground(track, next);
+      else if (track) await local.unpublishTrack(track);
+      if (room !== roomRef.current) {
+        track?.stop();
+        return;
+      }
+      const saved = loadRoomSession(id);
+      if (saved && saved.participant_token === join.participant_token) {
+        saveRoomSession(id, { ...saved, cameraBackground: next });
+      }
+      rememberCallPreferences(roomPreferenceOwner(join), { cameraBackground: next });
+      backgroundRef.current = next;
+      setBackground(next);
+    });
+  }
+
   async function changeMedia(device: "mic" | "camera" | "screen", stopShare = false) {
     const room = roomRef.current;
     if (!room || changingDevice) return;
@@ -1018,7 +1069,17 @@ function RoomPage() {
         if (local.isMicrophoneEnabled) await local.setMicrophoneEnabled(false);
         else if (await enableRoomMicrophone(room)) saveDefaultMicrophone(id, local);
       }
-      if (device === "camera") await local.setCameraEnabled(!local.isCameraEnabled);
+      if (device === "camera") {
+        await withRoomCamera(room, () =>
+          local.isCameraEnabled
+            ? local.setCameraEnabled(false)
+            : enableRoomCamera(
+                room,
+                backgroundRef.current,
+                () => room === roomRef.current && permitsPublishing(local, Track.Source.Camera),
+              ),
+        );
+      }
       if (device === "screen") {
         if (!mediaHost && !local.isScreenShareEnabled && !approvedToShare) {
           const action =
@@ -1056,6 +1117,10 @@ function RoomPage() {
         saveMediaState(id, local);
       }
     } catch (err) {
+      if (err instanceof CameraBackgroundError) {
+        toast.error(err.message);
+        return;
+      }
       if (device === "screen" && err instanceof Error && err.name === "NotAllowedError") return;
       if (device === "mic" && ptoken)
         void api.reportCallHealth(id, ptoken, "microphone_failed").catch(() => undefined);
@@ -1198,7 +1263,7 @@ function RoomPage() {
   }
 
   async function endSession() {
-    if (!window.confirm("End this session for everyone?")) return;
+    if (!window.confirm(klass?.is_meeting ? "End this meeting for everyone?" : "End this class for everyone?")) return;
     try {
       await api.end(id);
       leave();
@@ -2493,6 +2558,8 @@ function RoomPage() {
               audioBlocked={audioBlocked}
               layout={layout}
               onLayoutChange={changeLayout}
+              background={background}
+              onBackgroundChange={changeBackground}
               shareMode={shareMode}
               onShareModeChange={(mode) => {
                 setShareMode(mode);
@@ -2559,7 +2626,32 @@ function RoomPage() {
               />
             )}
             {dedicatedControls}
-            <CallButton label="Leave class" icon={PhoneOff} onClick={leave} tone="danger" />
+            {isHost ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <CallButton
+                    label={klass?.is_meeting ? "Leave meeting" : "Leave class"}
+                    icon={PhoneOff}
+                    tone="danger"
+                  />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent side="top" align="end">
+                  <DropdownMenuItem onSelect={leave}>
+                    {klass?.is_meeting ? "Leave meeting" : "Leave class"}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void endSession()} className="text-destructive">
+                    {klass?.is_meeting ? "End meeting for everyone" : "End class for everyone"}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : (
+              <CallButton
+                label={klass?.is_meeting ? "Leave meeting" : "Leave class"}
+                icon={PhoneOff}
+                onClick={leave}
+                tone="danger"
+              />
+            )}
           </div>
           <div
             role="group"

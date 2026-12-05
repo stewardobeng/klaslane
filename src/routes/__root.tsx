@@ -12,7 +12,7 @@ import { useEffect, type ReactNode } from "react";
 import { InstallAppPrompt } from "@/components/app/InstallAppPrompt";
 import { Toaster } from "@/components/ui/sonner";
 import { initializeTheme, useTheme } from "@/lib/theme";
-import { StudentSchoolProvider } from "@/lib/student-school";
+import { SchoolWorkspaceProvider } from "@/lib/school-workspace";
 import { watchBrowserSession } from "@/lib/session";
 
 import appCss from "../styles.css?url";
@@ -145,9 +145,9 @@ function RootComponent() {
   return (
     <QueryClientProvider client={queryClient}>
       {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-      <StudentSchoolProvider>
+      <SchoolWorkspaceProvider>
         <Outlet />
-      </StudentSchoolProvider>
+      </SchoolWorkspaceProvider>
       <InstallAppPrompt />
       <Toaster position="top-center" theme={theme} />
     </QueryClientProvider>

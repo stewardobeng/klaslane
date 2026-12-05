@@ -150,8 +150,6 @@ def login(payload: LoginIn, request: Request, response: Response, db: DbSession)
         raise HTTPException(status_code=401, detail="Incorrect email or password")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account disabled")
-    if user.passkey_enabled and " ".join((payload.name or "").split()).casefold() != " ".join(user.name.split()).casefold():
-        raise HTTPException(400, "Enter the name shown on your Klaslane profile to sign in with your passkey.")
     if enrollment_blocked(db, user):
         if payload.classroom_code:
             classroom = enrollment_classroom(db, payload.classroom_code)

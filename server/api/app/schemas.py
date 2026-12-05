@@ -23,7 +23,6 @@ class RegisterIn(BaseModel):
 
 
 class LoginIn(BaseModel):
-    name: str | None = Field(default=None, max_length=120)
     email: EmailStr
     password: str = Field(min_length=1, max_length=200)
     classroom_code: str | None = Field(default=None, max_length=24)

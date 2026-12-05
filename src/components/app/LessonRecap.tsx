@@ -74,7 +74,12 @@ export function LessonRecap({ classId, classroomId, canManage }: {
         <section className="space-y-3 rounded-2xl border bg-card p-5">
           <div className="flex flex-wrap justify-between gap-2">
             <h2 className="font-semibold">Session attendance</h2>
-            <a href={`${API_BASE}/classes/${classId}/attendance.csv`} className="text-sm text-primary underline">Download CSV</a>
+            <div className="flex flex-wrap gap-3">
+              <Link to="/classrooms/$id" params={{ id: classroomId }} search={{ section: "attendance" }} className="text-sm text-primary underline">
+                Edit attendance
+              </Link>
+              <a href={`${API_BASE}/classes/${classId}/attendance.csv`} className="text-sm text-primary underline">Download CSV</a>
+            </div>
           </div>
           {attendanceError && <p className="text-sm text-destructive">Attendance could not be loaded.</p>}
           {attendance && (
@@ -83,7 +88,8 @@ export function LessonRecap({ classId, classroomId, canManage }: {
                 <li key={row.id} className="flex flex-wrap justify-between gap-1 py-2">
                   <span className="min-w-0 wrap-anywhere">{row.name}</span>
                   <span className="text-muted-foreground">
-                    {row.automatic === null ? "Unavailable" : row.automatic ? "Present" : "Absent"} · {row.minutes} min
+                    {row.present === null ? "Unavailable" : row.present ? "Present" : "Absent"}
+                    {row.override !== null && " · Manual"} · {row.minutes} min
                   </span>
                 </li>
               ))}

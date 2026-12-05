@@ -1,3 +1,5 @@
+import { CameraBackgroundField } from "@/components/app/CameraBackgroundField";
+import { withRoomCamera, type CameraBackground } from "@/lib/camera-background";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Track, TrackEvent, type Room } from "livekit-client";
 import { Mic, Settings, UserRound, Video, VideoOff, Volume2 } from "lucide-react";
@@ -45,6 +47,8 @@ type SettingsProps = {
   audioBlocked: boolean;
   layout: RoomLayout;
   onLayoutChange: (layout: RoomLayout) => void;
+  background: CameraBackground;
+  onBackgroundChange: (value: CameraBackground) => Promise<void>;
   shareMode: ScreenShareMode;
   onShareModeChange: (mode: ScreenShareMode) => void;
   sharingScreen: boolean;
@@ -64,6 +68,8 @@ export function RoomSettings({
   audioBlocked,
   layout,
   onLayoutChange,
+  background,
+  onBackgroundChange,
   shareMode,
   onShareModeChange,
   sharingScreen,
@@ -220,7 +226,9 @@ export function RoomSettings({
     } else if (kind === "audioinput") {
       await switchRoomMicrophone(room, deviceId);
     } else {
-      const success = await room.switchActiveDevice(kind, deviceId || "default", Boolean(deviceId));
+      const success = await withRoomCamera(room, () =>
+        room.switchActiveDevice(kind, deviceId || "default", Boolean(deviceId)),
+      );
       if (deviceId && !success) throw new Error("Device could not be selected");
     }
     const saved = loadRoomSession(classId);
@@ -506,6 +514,11 @@ export function RoomSettings({
             </TabsContent>
             <TabsContent value="video" className="mt-0 space-y-4">
               {deviceField("videoinput")}
+              <CameraBackgroundField
+                value={background}
+                disabled={!connected || busy}
+                onChange={onBackgroundChange}
+              />
               <div
                 className="relative flex aspect-video max-h-44 items-center justify-center overflow-hidden rounded-lg border bg-muted"
                 aria-label="Camera preview"

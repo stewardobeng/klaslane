@@ -1,6 +1,6 @@
 import { PrivateNotes } from "@/components/app/PrivateNotes";
 import { useSession } from "@/lib/session";
-import { useStudentSchoolForContent } from "@/lib/student-school";
+import { useSchoolWorkspaceForContent } from "@/lib/school-workspace";
 import { openLobbyInTab, openSessionTab } from "@/lib/session-tab";
 import { RecordingTranscription } from "@/components/app/RecordingTranscription";
 import { LessonRecap } from "@/components/app/LessonRecap";
@@ -67,7 +67,7 @@ function ClassDetail() {
     }
   }
   const [klass, setKlass] = useState<Klass | null>(null);
-  useStudentSchoolForContent(klass?.school_id);
+  useSchoolWorkspaceForContent(klass?.school_id);
   const [people, setPeople] = useState<Participant[]>([]);
   const [recordings, setRecordings] = useState<Recording[]>([]);
   const [deletingRecording, setDeletingRecording] = useState<string | null>(null);

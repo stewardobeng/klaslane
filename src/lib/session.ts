@@ -87,12 +87,11 @@ export function watchBrowserSession(onSignOut: () => void) {
   };
 }
 
-export async function signIn(email: string, password: string, classroomCode?: string, name?: string) {
+export async function signIn(email: string, password: string, classroomCode?: string) {
   set({ error: null });
   const result = await api.login({
     email,
     password,
-    ...(name ? { name } : {}),
     ...(classroomCode ? { classroom_code: classroomCode } : {}),
   });
   if ("user" in result) completeSignIn(result.user);
@@ -180,7 +179,11 @@ export type RoomMedia = {
   microphoneId?: string;
   speakerId?: string;
 };
-export type RoomSession = JoinResult & { media?: RoomMedia; preferenceOwner?: string | null };
+export type RoomSession = JoinResult & {
+  media?: RoomMedia;
+  preferenceOwner?: string | null;
+  cameraBackground?: string;
+};
 
 type RoomResume = {
   participantId: string;

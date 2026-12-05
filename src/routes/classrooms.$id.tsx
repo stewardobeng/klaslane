@@ -41,7 +41,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { api, formatWhen, type Klass } from "@/lib/api";
 import { useSession } from "@/lib/session";
-import { useStudentSchoolForContent } from "@/lib/student-school";
+import { useSchoolWorkspaceForContent } from "@/lib/school-workspace";
 import { openLobbyInTab, openSessionTab } from "@/lib/session-tab";
 
 const classroomSections = [
@@ -50,7 +50,7 @@ const classroomSections = [
   { id: "assignments", label: "Assignments", icon: ClipboardList, management: false },
   { id: "notes", label: "My notes", icon: NotebookPen, management: false },
   { id: "resources", label: "Resources", icon: FolderOpen, management: false },
-  { id: "members", label: "Members and requests", icon: Users, management: true },
+  { id: "members", label: "Members", icon: Users, management: true },
 ] as const;
 
 type ClassroomSection = (typeof classroomSections)[number]["id"];
@@ -82,7 +82,7 @@ function ClassroomPage() {
     refetchInterval: 8000,
     retry: false,
   });
-  useStudentSchoolForContent(detail.data?.classroom.school_id);
+  useSchoolWorkspaceForContent(detail.data?.classroom.school_id);
   const [dialog, setDialog] = useState<"session" | "resource" | "edit" | "edit-session" | null>(
     null,
   );
@@ -498,7 +498,7 @@ function ClassroomPage() {
             >
               <div className="border-b px-4 py-3 sm:px-5">
                 <h2 id="members-heading" className="text-lg font-bold tracking-tight">
-                  Members and requests
+                  Members
                 </h2>
               </div>
               {members.length === 0 ? (

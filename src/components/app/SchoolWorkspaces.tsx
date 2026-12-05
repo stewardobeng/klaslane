@@ -1,6 +1,7 @@
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState, type FormEvent } from "react";
+import { useSchoolWorkspace } from "@/lib/school-workspace";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -16,7 +17,9 @@ export function SchoolWorkspaces({ user, options }: {
   const [selected, setSelected] = useState("");
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
-  const active = selected || options.data?.[0]?.id || "";
+  const schoolWorkspace = useSchoolWorkspace();
+  const instructor = user.role === "instructor";
+  const active = instructor ? schoolWorkspace.activeSchool?.id ?? "" : selected || options.data?.[0]?.id || "";
   const workspace = useQuery({
     queryKey: ["school-workspace", user.id, active],
     queryFn: () => api.school(active),
@@ -61,7 +64,7 @@ export function SchoolWorkspaces({ user, options }: {
       {Boolean(options.data?.length) && (
         <div className="grid max-w-md gap-2">
           <Label htmlFor="active-school">School workspace</Label>
-          <select id="active-school" className={selectClass} value={active} onChange={(e) => setSelected(e.target.value)}>
+          <select id="active-school" className={selectClass} value={active} onChange={(e) => instructor ? schoolWorkspace.selectSchool(e.target.value) : setSelected(e.target.value)}>
             {options.data?.map((school) => <option key={school.id} value={school.id}>{school.name}</option>)}
           </select>
         </div>

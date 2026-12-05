@@ -1,3 +1,11 @@
+import { LocalVideoTrack } from "livekit-client";
+import { CameraBackgroundField } from "@/components/app/CameraBackgroundField";
+import {
+  applyCameraBackground,
+  cameraBackground,
+  CameraBackgroundError,
+  type CameraBackground,
+} from "@/lib/camera-background";
 import {
   microphoneCapture,
   microphoneMode,
@@ -75,6 +83,20 @@ async function captureDevice(
   }
 }
 
+async function openPreviewCamera(deviceId: string, fallback: boolean, background: CameraBackground) {
+  const selected = await captureDevice("camera", deviceId, fallback);
+  const [input] = selected.input.getVideoTracks();
+  if (!input) throw new Error("No camera track");
+  const track = new LocalVideoTrack(input);
+  try {
+    await applyCameraBackground(track, background, true);
+    return { track, deviceId: selected.deviceId };
+  } catch (error) {
+    track.stop();
+    throw error;
+  }
+}
+
 function Lobby() {
   const { id } = Route.useParams();
   const nav = useNavigate();
@@ -142,6 +164,8 @@ function LobbyPreview() {
   const saved =
     stored?.preferenceOwner === undefined || stored.preferenceOwner === owner ? stored : null;
   const videoRef = useRef<HTMLVideoElement>(null);
+  const previewTrack = useRef<LocalVideoTrack | null>(null);
+  const [background, setBackground] = useState<CameraBackground>("none");
   const streamRef = useRef<MediaStream | null>(null);
   const [klass, setKlass] = useState<Klass | null>(null);
   const [preferredName, setName] = useCallDisplayName(owner, saved?.participant.display_name);
@@ -207,7 +231,10 @@ function LobbyPreview() {
       ? (media?.speakerId ?? preferences.speakerId ?? "")
       : "";
     streamRef.current = stream;
-    if (videoRef.current) videoRef.current.srcObject = stream;
+    const preferredBackground = cameraBackground(
+      preferences.cameraBackground ?? (tabMedia ? roomSession?.cameraBackground : undefined),
+    );
+    setBackground(preferredBackground);
     setPreviewReady(false);
     setCamOn(false);
     setMicrophoneTrack(null);
@@ -229,7 +256,7 @@ function LobbyPreview() {
     async function preview() {
       const [camera, microphone] = await Promise.allSettled([
         media?.camera !== false && mediaDevices
-          ? captureDevice("camera", preferredCamera, true)
+          ? openPreviewCamera(preferredCamera, true, preferredBackground)
           : undefined,
         media?.microphone !== false && mediaDevices
           ? captureDevice(
@@ -242,14 +269,15 @@ function LobbyPreview() {
       ]);
       const openedCamera = camera.status === "fulfilled" ? camera.value : undefined;
       const openedMicrophone = microphone.status === "fulfilled" ? microphone.value : undefined;
-      const cameraTrack = openedCamera?.input.getVideoTracks()[0];
+      const cameraTrack = openedCamera?.track;
       const micTrack = openedMicrophone?.input.getAudioTracks()[0];
       if (streamRef.current !== stream) {
         cameraTrack?.stop();
         micTrack?.stop();
         return;
       }
-      if (cameraTrack) stream.addTrack(cameraTrack);
+      if (cameraTrack && videoRef.current) cameraTrack.attach(videoRef.current);
+      previewTrack.current = cameraTrack ?? null;
       if (micTrack) stream.addTrack(micTrack);
       setCameraId(openedCamera?.deviceId ?? preferredCamera);
       setMicrophoneId(openedMicrophone?.deviceId ?? preferredMicrophone);
@@ -262,7 +290,9 @@ function LobbyPreview() {
       if (streamRef.current !== stream) return;
       setSpeakerId(speaker);
       setPreviewReady(true);
-      if (camera.status === "rejected" || microphone.status === "rejected") {
+      if (camera.status === "rejected" && camera.reason instanceof CameraBackgroundError) {
+        setMediaError(camera.reason.message);
+      } else if (camera.status === "rejected" || microphone.status === "rejected") {
         setMediaError("Some devices are unavailable. You can still join the class.");
       } else if (
         speaker !== preferredSpeaker ||
@@ -278,45 +308,71 @@ function LobbyPreview() {
       window.clearTimeout(deviceRefresh);
       mediaDevices?.removeEventListener("devicechange", onDeviceChange);
       streamRef.current = null;
+      clearPreviewCamera();
       stream.getTracks().forEach((track) => track.stop());
     };
   }, [id, owner, canChooseSpeaker, refreshDevices]);
+
+  function clearPreviewCamera() {
+    const track = previewTrack.current;
+    previewTrack.current = null;
+    track?.detach();
+    track?.stop();
+  }
 
   async function setCamera(enabled: boolean, deviceId = cameraId, remember = false) {
     const stream = streamRef.current;
     if (!stream || switchingCamera || owner === undefined) return;
     setMediaError("");
     if (!enabled) {
-      stream.getVideoTracks().forEach((track) => {
-        stream.removeTrack(track);
-        track.stop();
-      });
+      clearPreviewCamera();
       setCamOn(false);
       return;
     }
     setSwitchingCamera(true);
     try {
-      const selected = await captureDevice("camera", deviceId, !remember);
-      const [camera] = selected.input.getVideoTracks();
-      if (!camera) throw new Error("No camera track");
+      const selected = await openPreviewCamera(deviceId, !remember, background);
       if (streamRef.current !== stream) {
-        camera.stop();
+        selected.track.stop();
         return;
       }
-      stream.getVideoTracks().forEach((track) => {
-        stream.removeTrack(track);
-        track.stop();
-      });
-      stream.addTrack(camera);
+      clearPreviewCamera();
+      previewTrack.current = selected.track;
+      if (videoRef.current) selected.track.attach(videoRef.current);
       setCameraId(selected.deviceId);
       if (remember) rememberCallPreferences(owner, { cameraId: selected.deviceId });
       setCamOn(true);
       await refreshDevices(stream);
-    } catch {
-      if (streamRef.current === stream)
+    } catch (reason) {
+      if (streamRef.current === stream) {
         setMediaError(
-          "Could not open that camera. Check your browser permissions or try another camera.",
+          reason instanceof CameraBackgroundError
+            ? reason.message
+            : "Could not open that camera. Check your browser permissions or try another camera.",
         );
+      }
+    } finally {
+      if (streamRef.current === stream) setSwitchingCamera(false);
+    }
+  }
+
+  async function changeBackground(next: CameraBackground) {
+    const stream = streamRef.current;
+    if (!stream || owner === undefined) return;
+    setSwitchingCamera(true);
+    try {
+      const track = previewTrack.current;
+      if (track) {
+        try {
+          await applyCameraBackground(track, next);
+        } finally {
+          if (previewTrack.current !== track) track.stop();
+        }
+      }
+      if (streamRef.current !== stream) return;
+      rememberCallPreferences(owner, { cameraBackground: next });
+      setBackground(next);
+      setMediaError("");
     } finally {
       if (streamRef.current === stream) setSwitchingCamera(false);
     }
@@ -390,10 +446,13 @@ function LobbyPreview() {
   }
 
   async function enter(useDevices = true) {
-    if (busy || owner === undefined) return;
+    if (busy || switchingCamera || owner === undefined) return;
     setBusy(true);
     setError("");
     try {
+      const previewDeviceId = useDevices && camOn
+        ? await previewTrack.current?.getDeviceId(false)
+        : undefined;
       const join =
         saved && (!user || saved.participant.role === "guest")
           ? await api.myState(id, saved.participant_token ?? "")
@@ -401,10 +460,11 @@ function LobbyPreview() {
       saveRoomSession(id, {
         ...join,
         preferenceOwner: owner,
+        cameraBackground: background,
         media: {
           camera: useDevices && camOn,
           microphone: useDevices && Boolean(microphone),
-          cameraId,
+          cameraId: previewDeviceId || cameraId,
           microphoneId,
           speakerId,
         },
@@ -412,6 +472,7 @@ function LobbyPreview() {
       if (!join.display_name_locked && name.trim())
         rememberCallPreferences(owner, { displayName: join.participant.display_name });
       stopSpeakerTest();
+      clearPreviewCamera();
       streamRef.current?.getTracks().forEach((track) => track.stop());
       void nav({ to: "/room/$id", params: { id } });
     } catch (err) {
@@ -568,6 +629,12 @@ function LobbyPreview() {
                   ))}
                 </select>
               </div>
+              <CameraBackgroundField
+                inline
+                value={background}
+                disabled={!previewReady || switchingCamera || busy}
+                onChange={changeBackground}
+              />
               <div className="grid items-center gap-2 min-[385px]:grid-cols-[7rem_minmax(0,1fr)]">
                 <Label htmlFor="speaker">Speaker</Label>
                 <div className="flex min-w-0 gap-2">

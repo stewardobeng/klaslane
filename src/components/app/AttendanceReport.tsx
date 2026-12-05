@@ -1,19 +1,12 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api, formatWhen, type AttendanceRules, type Klass } from "@/lib/api";
 
-function AttendanceCell({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <td role="cell" className="wrap-anywhere sm:p-2 sm:align-top">
-      <span aria-hidden="true" className="block text-xs font-medium text-muted-foreground sm:hidden">
-        {label}
-      </span>
-      {children}
-    </td>
-  );
+function attendanceLabel(present: boolean | null | undefined, empty = "Unavailable") {
+  return present == null ? empty : present ? "Present" : "Absent";
 }
 
 export function ClassroomAttendance({
@@ -32,7 +25,7 @@ export function ClassroomAttendance({
   });
   const report = useQuery({
     queryKey: reportKey,
-    queryFn: () => api.classroomAttendance(classroomId),
+    queryFn: () => api.classroomAttendanceGrid(classroomId),
     refetchInterval: liveSessions.length ? 10_000 : false,
   });
   const [draft, setDraft] = useState<AttendanceRules | null>(null);
@@ -53,8 +46,23 @@ export function ClassroomAttendance({
     },
   });
 
+  const mark = useMutation({
+    mutationFn: ({ sessionId, studentId, present }: { sessionId: string; studentId: string; present: boolean | null }) =>
+      api.setAttendanceOverride(sessionId, studentId, present),
+    onSuccess: async (_, { sessionId }) => {
+      await Promise.all([
+        cache.invalidateQueries({ queryKey: reportKey }),
+        cache.invalidateQueries({ queryKey: ["lesson-recap-attendance", sessionId] }),
+      ]);
+    },
+  });
+
   const rules = draft ?? result.data;
-  const hasRows = report.data?.some((session) => session.rows.length > 0);
+  const grid = report.data;
+  const columns = grid?.sessions.map((session) => ({
+    ...session,
+    byStudent: new Map(session.rows.map((row) => [row.id, row])),
+  }));
   function submit(event: FormEvent) {
     event.preventDefault();
     if (draft) update.mutate(draft);
@@ -63,7 +71,122 @@ export function ClassroomAttendance({
   return (
     <div className="space-y-4">
       <section className="space-y-3 rounded-xl border bg-card p-4">
-        <h2 className="text-lg font-bold">Attendance rules</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg font-bold">Attendance spreadsheet</h2>
+          <Button variant="outline" size="sm" asChild>
+            <a href={`/api/v1/classrooms/${classroomId}/attendance.csv?layout=grid`}>Download attendance CSV</a>
+          </Button>
+        </div>
+        {liveSessions.map((session) => (
+          <div key={session.id} className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="min-w-0 font-medium wrap-anywhere">{session.title}</span>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={snapshot.isPending}
+              onClick={() => snapshot.mutate(session.id)}
+            >
+              Take attendance now
+            </Button>
+          </div>
+        ))}
+        {(report.error || snapshot.error || mark.error) && (
+          <p role="alert" className="text-sm text-destructive">
+            {report.error?.message ?? snapshot.error?.message ?? mark.error?.message}
+          </p>
+        )}
+        {report.isPending && (
+          <p role="status" className="text-sm">
+            Loading attendance…
+          </p>
+        )}
+        {grid && columns?.length === 0 && (
+          <p className="text-sm text-muted-foreground">Attendance columns appear when sessions start.</p>
+        )}
+        {grid && grid.students.length === 0 && (
+          <p className="text-sm text-muted-foreground">There are no students on the classroom roster yet.</p>
+        )}
+        {grid && columns && columns.length > 0 && grid.students.length > 0 && (
+          <>
+            <p className="text-sm text-muted-foreground">
+              Choose Present or Absent in a cell to override attendance. Select the first option to clear an override.
+            </p>
+            <div
+              role="region"
+              aria-label="Attendance spreadsheet"
+              tabIndex={0}
+              className="max-h-[70vh] overflow-auto rounded-lg border focus-visible:outline-2 focus-visible:outline-primary"
+            >
+              <table className="w-full border-separate border-spacing-0 text-left text-sm">
+                <thead>
+                  <tr>
+                    <th scope="col" className="sticky top-0 left-0 z-20 min-w-32 border-r border-b bg-muted p-3 sm:min-w-48">
+                      Student
+                    </th>
+                    {columns.map((session) => (
+                      <th key={session.id} scope="col" className="sticky top-0 z-10 min-w-40 max-w-56 border-r border-b bg-muted p-3 align-top">
+                        <span className="block font-semibold wrap-anywhere">{session.title}</span>
+                        <span className="block text-xs font-normal text-muted-foreground">{formatWhen(session.start_at)}</span>
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {grid.students.map((student) => (
+                    <tr key={student.id}>
+                      <th scope="row" className="sticky left-0 z-10 max-w-48 border-r border-b bg-card p-3 font-medium wrap-anywhere">
+                        {student.name}
+                      </th>
+                      {columns.map((session) => {
+                        const row = session.byStudent.get(student.id);
+                        const tracked = row?.automatic ?? row?.snapshot;
+                        const current = row?.present;
+                        const status = row?.override == null ? "" : row.override ? "present" : "absent";
+                        const label = `Attendance for ${student.name}, ${session.title}, ${formatWhen(session.start_at)}`;
+                        return (
+                          <td key={session.id} className="border-r border-b p-2 align-top">
+                            {row || student.enrolled ? (
+                              <div className="space-y-1">
+                                <select
+                                  aria-label={label}
+                                  value={status}
+                                  disabled={mark.isPending}
+                                  className={`h-9 w-full rounded-md border bg-background px-2 font-medium ${current === true ? "text-primary" : current === false ? "text-destructive" : "text-muted-foreground"}`}
+                                  onChange={(event) => {
+                                    const choice = event.currentTarget.value;
+                                    mark.mutate({
+                                      sessionId: session.id,
+                                      studentId: student.id,
+                                      present: choice === "" ? null : choice === "present",
+                                    });
+                                  }}
+                                >
+                                  <option value="">
+                                    {tracked == null
+                                      ? attendanceLabel(tracked, row ? "Unavailable" : "No roster entry")
+                                      : `${attendanceLabel(tracked)} · Tracked`}
+                                  </option>
+                                  <option value="present">Present · Manual</option>
+                                  <option value="absent">Absent · Manual</option>
+                                </select>
+                                {row && <p className="px-1 text-xs text-muted-foreground">{row.minutes} min connected</p>}
+                              </div>
+                            ) : (
+                              <span className="px-2 text-xs text-muted-foreground">No roster entry</span>
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </section>
+      <details className="space-y-3 rounded-xl border bg-card p-4">
+        <summary className="cursor-pointer text-lg font-bold">Attendance rules</summary>
         {result.isPending && (
           <p role="status" className="text-sm">
             Loading rules…
@@ -121,69 +244,7 @@ export function ClassroomAttendance({
             {result.error?.message ?? update.error?.message}
           </p>
         )}
-      </section>
-      <section className="space-y-3 rounded-xl border bg-card p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-lg font-bold">Attendance spreadsheet</h2>
-          <Button variant="outline" size="sm" asChild>
-            <a href={`/api/v1/classrooms/${classroomId}/attendance.csv`}>Download attendance CSV</a>
-          </Button>
-        </div>
-        {liveSessions.map((session) => (
-          <div key={session.id} className="flex flex-wrap items-center gap-2 text-sm">
-            <span className="min-w-0 font-medium wrap-anywhere">{session.title}</span>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={snapshot.isPending}
-              onClick={() => snapshot.mutate(session.id)}
-            >
-              Take attendance now
-            </Button>
-          </div>
-        ))}
-        {(report.error || snapshot.error) && (
-          <p role="alert" className="text-sm text-destructive">
-            {report.error?.message ?? snapshot.error?.message}
-          </p>
-        )}
-        {report.isPending && (
-          <p role="status" className="text-sm">
-            Loading attendance…
-          </p>
-        )}
-        {report.data && !hasRows && (
-          <p className="text-sm text-muted-foreground">There are no attendance records yet.</p>
-        )}
-        {report.data && hasRows && (
-          <table role="table" aria-label="Attendance records" className="w-full text-left text-sm max-sm:block">
-            <thead role="rowgroup" className="max-sm:sr-only">
-              <tr role="row" className="border-b">
-                {["Session", "Student", "Minutes", "Automatic", "Snapshot"].map((label) => (
-                  <th key={label} role="columnheader" scope="col" className="p-2">{label}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody role="rowgroup" className="max-sm:grid max-sm:gap-2">
-              {report.data.flatMap((session) =>
-                session.rows.map((row) => (
-                  <tr key={`${session.id}:${row.id}`} role="row" className="border-b max-sm:grid max-sm:grid-cols-3 max-sm:gap-x-2 max-sm:gap-y-3 max-sm:rounded-lg max-sm:border max-sm:p-3 max-sm:[&>td:nth-child(-n+2)]:col-span-full">
-                    <AttendanceCell label="Session">{session.title} · {formatWhen(session.start_at)}</AttendanceCell>
-                    <AttendanceCell label="Student">{row.name}</AttendanceCell>
-                    <AttendanceCell label="Minutes">{row.minutes}</AttendanceCell>
-                    <AttendanceCell label="Automatic">
-                      {row.automatic === null ? "Unavailable" : row.automatic ? "Present" : "Absent"}
-                    </AttendanceCell>
-                    <AttendanceCell label="Snapshot">
-                      {row.snapshot === null ? "—" : row.snapshot ? "Present" : "Absent"}
-                    </AttendanceCell>
-                  </tr>
-                )),
-              )}
-            </tbody>
-          </table>
-        )}
-      </section>
+      </details>
     </div>
   );
 }

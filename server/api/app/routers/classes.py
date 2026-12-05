@@ -210,7 +210,7 @@ def get_class(
     else:
         klass = get_class_for_read(db, class_id, user, invite)
     result = _to_out(db, klass, user)
-    if user and user.role == UserRole.student and klass.classroom_id:
+    if user and user.role != UserRole.admin and klass.classroom_id:
         classroom = db.get(Classroom, klass.classroom_id)
         result.school_id = classroom.school_id if classroom else None
     return result
